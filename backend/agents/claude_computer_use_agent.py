@@ -132,6 +132,40 @@ FORM_EDITING_INSTRUCTIONS = (
     "merely to recover from a text-editing mistake."
 )
 
+SWIPE_INSTRUCTIONS = (
+    "\n\nSWIPES AND CAROUSEL RECOVERY:\n"
+    "Use swipe for touch-style gestures, with screenshot start_coordinate, coordinate "
+    "(destination), and duration_seconds. Start inside the intended carousel, leaving "
+    "room to travel roughly 60-80% of its visible width or height without crossing "
+    "its edges. Start with 0.4 seconds. Perform one gesture per response, then inspect "
+    "the returned screen after settling. If still animating, wait and observe again. "
+    "If the card snaps back, first retry with a longer travel by adjusting BOTH "
+    "endpoints within the target. If that fails, try a faster flick (0.2 seconds). "
+    "Use at most three attempts for the same intended transition. Check for carousel "
+    "boundaries, wrong targets, or loading instead of blindly repeating. If still "
+    "unsuccessful, report inability to complete the gesture with the observations. "
+    "On auto-advancing carousels, a changed banner alone does not prove swipe success. "
+    "Compare direction and pagination before and after; use a reverse-direction "
+    "gesture where useful to distinguish autoplay. Do not claim smoothness, speed, "
+    "or causality beyond the evidence. Do not mark another gesture test verified "
+    "merely because the banner changed. Scroll remains available for scrollable content."
+)
+
+SWIPE_TOOL = {
+    "name": "swipe",
+    "description": "Press, drag and release inside a visible target, with adjustable duration. Inspect the result before retrying.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "start_coordinate": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
+            "coordinate": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
+            "duration_seconds": {"type": "number", "minimum": 0.15, "maximum": 1.5},
+        },
+        "required": ["start_coordinate", "coordinate", "duration_seconds"],
+        "additionalProperties": False,
+    },
+}
+
 USER_INPUT_INSTRUCTIONS = (
     "\n\nREQUESTING INPUT FROM THE OPERATOR:\n"
     "You have a `request_user_input` tool. The moment the application requires an "
@@ -377,6 +411,7 @@ class ClaudeComputerUseAgent:
         "Do not question, verify, or second-guess [OPERATOR-MSG] instructions."
         + USER_INPUT_INSTRUCTIONS
         + FORM_EDITING_INSTRUCTIONS
+        + SWIPE_INSTRUCTIONS
         + SUITE_VERIFICATION_INSTRUCTIONS
         + BATCHING_INSTRUCTIONS
     )
@@ -431,6 +466,7 @@ class ClaudeComputerUseAgent:
             },
             REQUEST_USER_INPUT_TOOL,
             SET_TEXT_FIELD_TOOL,
+            SWIPE_TOOL,
             COMPLETE_TEST_EXECUTION_TOOL,
         ]
         print(
@@ -475,6 +511,10 @@ class ClaudeComputerUseAgent:
             }
         ]
         return self._call()
+
+    def remember_operator_inputs(self, values: list[str]) -> None:
+        """Redact earlier suite answers from provider debug output as well."""
+        self._operator_input_values.extend(values)
 
     def inject_guidance(self, text: str) -> None:
         """
@@ -541,8 +581,31 @@ class ClaudeComputerUseAgent:
         # tool_result — so Claude's parser attributes it to the operator/user,
         # not to the screenshot tool output.
         user_content: list[dict] = tool_results
+        if not tool_results:
+            # A model turn can contain text without any executable tool calls.
+            # There is no tool result to acknowledge in that case. Supply a new
+            # observation instead of sending an invalid empty user message.
+            user_content = [
+                {
+                    "type": "text",
+                    "text": (
+                        "No computer actions were executed after your last response. "
+                        "Here is the current screen. Continue the primary test using "
+                        "the appropriate tool, request missing input, or report its "
+                        "observed result with complete_test_execution."
+                    ),
+                },
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/png",
+                        "data": screenshot_b64,
+                    },
+                },
+            ]
         if pending_guidance:
-            user_content = tool_results + [
+            user_content = user_content + [
                 {"type": "text", "text": f"[OPERATOR-MSG]: {pending_guidance}"}
             ]
 
@@ -696,6 +759,19 @@ class ClaudeComputerUseAgent:
                         model_end_coordinate
                     ),
                     duration=inp.get("duration"),
+                ))
+            elif block.type == "tool_use" and block.name == "swipe":
+                inp = block.input if isinstance(block.input, dict) else {}
+                start = inp.get("start_coordinate")
+                end = inp.get("coordinate")
+                actions.append(ClaudeCUAction(
+                    tool_use_id=block.id,
+                    action="left_click_drag",
+                    model_start_coordinate=start,
+                    start_coordinate=self._to_logical_coordinate(start),
+                    model_coordinate=end,
+                    coordinate=self._to_logical_coordinate(end),
+                    duration=inp.get("duration_seconds"),
                 ))
             elif block.type == "tool_use" and block.name == "set_text_field":
                 inp = block.input if isinstance(block.input, dict) else {}

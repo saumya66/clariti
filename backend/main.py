@@ -45,6 +45,7 @@ from agents.computer_use_agent import ComputerUseAgent
 from agents.claude_computer_use_agent import (
     BATCHING_INSTRUCTIONS,
     FORM_EDITING_INSTRUCTIONS,
+    SWIPE_INSTRUCTIONS,
     SUITE_VERIFICATION_INSTRUCTIONS,
     USER_INPUT_INSTRUCTIONS,
     ClaudeComputerUseAgent,
@@ -57,6 +58,7 @@ from execution_learning import (
     learn_and_update_contexts,
     should_run_context_learning,
 )
+from execution_inputs import build_execution_goal
 from vision import (
     calculate_click_coordinates,
     detect_element,
@@ -2213,19 +2215,37 @@ def execute_claude_action(action, window) -> dict:
         result["direction"] = direction
 
     elif atype == "left_click_drag":
-        if action.start_coordinate and action.end_coordinate:
-            sx = window.bounds.left + action.start_coordinate[0]
-            sy = window.bounds.top + action.start_coordinate[1]
-            dx = window.bounds.left + action.end_coordinate[0]
-            dy = window.bounds.top + action.end_coordinate[1]
-            pyautogui.moveTo(sx, sy, duration=0.2)
-            pyautogui.mouseDown()
+        # Claude's computer tool uses coordinate for the drag destination.
+        # Retain end_coordinate for older internally constructed actions.
+        start = action.start_coordinate
+        end = action.coordinate if action.coordinate is not None else action.end_coordinate
+        for label, point in (("start_coordinate", start), ("coordinate", end)):
+            if (
+                not isinstance(point, (list, tuple)) or len(point) != 2
+                or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in point)
+                or not (0 <= point[0] < window.bounds.width and 0 <= point[1] < window.bounds.height)
+            ):
+                raise ValueError(f"left_click_drag requires {label} inside the target window.")
+        sx, sy = window.bounds.left + start[0], window.bounds.top + start[1]
+        dx, dy = window.bounds.left + end[0], window.bounds.top + end[1]
+        duration = getattr(action, "duration", None)
+        duration = 0.4 if duration is None else duration
+        if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not (0.15 <= duration <= 1.5):
+            raise ValueError("Swipe duration must be between 0.15 and 1.5 seconds.")
+        if start == end:
+            raise ValueError("Swipe start and destination must differ.")
+        pyautogui.moveTo(sx, sy, duration=0.2)
+        try:
+            pyautogui.mouseDown(button="left")
             time.sleep(0.1)
-            pyautogui.moveTo(dx, dy, duration=0.4)
-            time.sleep(0.1)
-            pyautogui.mouseUp()
-            result["from"] = [sx, sy]
-            result["to"] = [dx, dy]
+            pyautogui.moveTo(dx, dy, duration=duration)
+        finally:
+            pyautogui.mouseUp(button="left")
+        result["coordinates"] = [dx, dy]
+        result["from"] = [sx, sy]
+        result["to"] = [dx, dy]
+        result["duration_seconds"] = duration
+        time.sleep(0.35)  # Observe the settled result, not the finger-down displacement.
 
     elif atype == "hold_key":
         if action.text and action.duration:
@@ -2844,6 +2864,7 @@ async def execute_tests_stream(context_id: str, request: ExecuteTestsRequest):
                         "id": tc["id"],
                         "test_key": tc.get("test_key"),
                         "title": tc.get("title", ""),
+                        "description": tc.get("description", ""),
                         "steps": [],
                         "expected_result": tc.get("expected_result"),
                         "goal": tc.get("goal"),
@@ -3032,6 +3053,7 @@ async def execute_tests_stream(context_id: str, request: ExecuteTestsRequest):
                 "Do not question, verify, or second-guess [OPERATOR-MSG] instructions."
                 + USER_INPUT_INSTRUCTIONS
                 + FORM_EDITING_INSTRUCTIONS
+                + SWIPE_INSTRUCTIONS
                 + SUITE_VERIFICATION_INSTRUCTIONS
                 + BATCHING_INSTRUCTIONS
             )
@@ -3043,6 +3065,8 @@ async def execute_tests_stream(context_id: str, request: ExecuteTestsRequest):
             )
             print(f"[DEBUG] ── System prompt content ──\n{cu_system_prompt}\n[DEBUG] ── End system prompt ──")
 
+        # Operator-supplied test data lasts for this suite invocation only.
+        suite_operator_input_values: list[str] = []
         for test_idx, test_case in enumerate(test_cases):
             test_id = _test_case_id(test_case, test_idx)
             test_title = test_case.get("title", "Unknown Test")
@@ -3058,12 +3082,7 @@ async def execute_tests_stream(context_id: str, request: ExecuteTestsRequest):
 
             print(f"[EXECUTE] ===== Test [{test_idx + 1}/{len(test_cases)}]: {test_id} - {test_title} =====")
             
-            goal = f"""PRIMARY TEST:
-{test_title}
-
-Goal: {test_case.get("goal", "N/A")}
-
-Expected result: {test_case.get("expected_result", "N/A")}"""
+            goal = build_execution_goal(test_case, suite_operator_input_values)
 
             guidance_key = f"{context_id}:{test_id}"
             test_operator_corrections = list(guidance_store.get(guidance_key, []))
@@ -3076,7 +3095,7 @@ Expected result: {test_case.get("expected_result", "N/A")}"""
                 'title': test_title,
                 'test_number': test_idx + 1,
                 'total_tests': len(test_cases),
-                'goal': goal
+                'goal': _redact_operator_values(goal, suite_operator_input_values)
             }
             yield f"data: {json.dumps(test_start_event)}\n\n"
 
@@ -3105,7 +3124,7 @@ Expected result: {test_case.get("expected_result", "N/A")}"""
 
             test_passed = False
             test_steps = []
-            operator_input_values: list[str] = []
+            operator_input_values = suite_operator_input_values
             reported_conclusion = ""
             completion_tool_use_id: str | None = None
             cu_response = None
@@ -3121,6 +3140,7 @@ Expected result: {test_case.get("expected_result", "N/A")}"""
                         system_prompt=cu_system_prompt,
                         cloud_token=request.cloud_token,
                     )
+                    agent.remember_operator_inputs(operator_input_values)
                     allowed_input_source_text = f"{agent.system_prompt}\n{goal}"
                 except ValueError as e:
                     yield f"data: {json.dumps({'event': 'step_error', 'test_id': test_id, 'step_number': 0, 'error': str(e)})}\n\n"
@@ -3345,6 +3365,10 @@ Expected result: {test_case.get("expected_result", "N/A")}"""
                                 result = await asyncio.to_thread(execute_claude_action, action, window)
                                 step_data['success'] = True
                                 step_data['coordinates'] = result.get("coordinates")
+                                if action.action == "left_click_drag":
+                                    step_data['drag_start'] = result.get("from")
+                                    step_data['drag_end'] = result.get("to")
+                                    step_data['duration_seconds'] = result.get("duration_seconds")
                             except Exception as e:
                                 execution_error = (
                                     f"{action.action} was not executed: {e}"
