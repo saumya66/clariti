@@ -5,6 +5,13 @@ alwaysApply: false
 
 # Moonshot — Architecture & Flows Reference
 
+**Last reconciled: December 6, 2026.** Desktop version: **1.0.2**. Local recording,
+permission, and execution-layout changes are implemented and verified below. The
+hosted-AI memory failure is diagnosed; infrastructure remediation remains open.
+Detailed evidence: `docs/local-test-recordings.md`,
+`docs/myntra-logged-out-502-investigation.md`,
+`docs/quickmart-swiping-investigation.md`, and `docs/saucedemo-pilot-observations.md`.
+
 **Moonshot** is an AI-powered QA automation platform. It lets users create test suites from app screenshots/text context, generate test cases with AI, and execute them autonomously on real running apps using an AI vision agent.
 
 ---
@@ -15,7 +22,7 @@ Three independent services communicate to deliver the full product:
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
-│  Frontend  (React + Vite, runs in browser)                          │
+│  Frontend  (React + Vite, Electron desktop renderer)                │
 │  - User-facing UI                                                   │
 │  - Calls local backend via HTTP/SSE for orchestration + execution   │
 │  - Calls cloud backend directly for auth + data CRUD               │
@@ -36,6 +43,10 @@ Three independent services communicate to deliver the full product:
 ```
 
 ---
+
+Electron additionally owns selected-window video capture and local playback. Python
+coordinates its lifecycle through a private loopback bridge. Recordings and their
+metadata stay on the machine; they do not pass through the cloud backend.
 
 ## Running Locally (Dev)
 
@@ -76,7 +87,7 @@ PORT=8001 cloud-backend/.venv/bin/python cloud-backend/main.py
 Notes:
 
 - The cloud backend runs uvicorn with `reload=True`, so it auto-restarts on code changes; the local backend does not — restart it manually after edits.
-- On startup, the local backend triggers the macOS Screen Recording and Accessibility permission dialogs (see macOS Permissions). Both must be granted to the launching terminal/process for screenshots and mouse/keyboard control to work.
+- On startup, the local backend requests macOS Screen Recording and Accessibility access. Electron separately requests Screen Recording for video capture. macOS controls whether a fresh dialog appears; an existing denial requires System Settings. See macOS Permissions for process attribution and restart requirements.
 - `ANTHROPIC_API_KEY` belongs only in `cloud-backend/.env` or the hosted cloud environment. The frontend, DMG, and local execution backend never receive it.
 
 ---
@@ -87,7 +98,7 @@ Notes:
 
 | Layer | Package |
 |-------|---------|
-| Framework | React 19 + Vite 7 |
+| Framework | React 19 + Vite 5 |
 | Routing | TanStack Router (file-based, type-safe) |
 | Server state | TanStack React Query |
 | Client state | Zustand |
@@ -116,7 +127,7 @@ Notes:
 /execute                   → routes/execute.tsx      (redirects to /app/execute if logged in)
 ```
 
-**`/app/settings`** — displays the signed-in user's hosted AI allowance, usage, and remaining credit. Testers never enter or store an Anthropic key.
+**`/app/settings`** — displays hosted AI allowance, usage, and remaining credit, plus an account-scoped Local recordings library that works without loading cloud run history. Testers never enter or store an Anthropic key.
 
 **Key routing rule:** In TanStack Router, `foo.tsx` alongside a `foo/` directory becomes the layout route (requires `<Outlet />`). Use `foo/index.tsx` when `foo.tsx` should be an independent index route, not a layout wrapper. Both `$projectId.tsx` and `$featureId.tsx` are pure layout guards that only render `<Outlet />`.
 
@@ -134,6 +145,9 @@ src/
 │   ├── ProjectsSection/ # Projects list + project card
 │   ├── ExecutionPanel   # Legacy: free-form execution UI
 │   ├── WindowSelector   # Window picker list
+│   ├── LocalEvidencePanel.tsx    # Collapsed player, markers, export/delete
+│   ├── LocalRecordingsLibrary.tsx # Account-scoped offline recordings
+│   ├── ScreenRecordingNotice.tsx # Permission request/settings notice
 │   └── StatusBar        # Backend connection indicator
 ├── hooks/
 │   ├── useProjectsQueries.ts  # All React Query hooks for projects/features/tests
@@ -162,7 +176,6 @@ src/
 | Store | File | Persisted | Purpose |
 |-------|------|-----------|---------|
 | `useAuthStore` | `authStore.ts` | ✅ localStorage | JWT token, user, `skipped` flag. `clearAuth()` resets all. |
-| `useKeyStore` | `keyStore.ts` | ❌ memory only | Anthropic key in-memory for session. Hydrated from OS keychain via IPC on load. |
 | `useAppStore` | `useAppStore.ts` | ❌ | Active sidebar section |
 | `testSuiteExecutionStore` | `testSuiteExecutionStore.ts` | ❌ | Live test run state — tests, activity log, pause/abort/guidance/requested-input state |
 | `executionStore` | `executionStore.ts` | ❌ | Legacy free-form CU execution state (not used in main product flows) |
@@ -369,8 +382,13 @@ testSuiteExecutionStore.startExecution()
   →  creates a fresh AbortController (_abortController)
   →  creates a fresh browser UUID (`execution_id`) for this run
   →  POST /feature/{featureId}/execute (local backend SSE)
-     body: { execution_id, window_title, provider: "claude", cloud_feature_id, cloud_user_id, cloud_token }
+     body: { execution_id, window_title, provider: "claude", cloud_feature_id, cloud_user_id, cloud_token, recording_bridge? }
 ```
+
+Electron supplies optional `recording_bridge` credentials only to the local execution
+request. `suite_start` is emitted after cloud run creation and includes `run_id`
+(cloud run ID, falling back to the execution UUID). The store saves this as
+`evidenceRunId`; recording lookup uses this ID plus the displayed test ID.
 
 #### 5c — Execution SSE Stream
 
@@ -476,6 +494,7 @@ Frontend (execute.tsx + testSuiteExecutionStore)
   Right panel:
     - Displays the "selected" test (selectedTestId) or the live current test if none selected
     - Test header: name, goal, expected result, status badge, conclusion when available
+    - Local Test recording section, collapsed initially and after changing test/run
     - Activity log filtered to the displayed test's entries (each ActivityEntry carries testId)
     - AI Reasoning (thinking) collapsible panel
     - GuidancePanel (when isPaused or guidanceNeeded)
@@ -483,6 +502,13 @@ Frontend (execute.tsx + testSuiteExecutionStore)
       input box, and Submit button; no inferred input type or value validation
     - "Back to live" banner when user is browsing history during an active run
 ```
+
+**Execution layout contract:** The right-hand `execution-content` scroll area uses
+normal vertical document flow. Activity entries have their full natural height,
+without an inner max-height or scrollbar. Expanding the recording moves the activity
+log down; it must not shrink the log to fit the viewport. The recording header uses
+an accessible toggle with `View video` / `Hide video`; collapsing pauses playback.
+Do not restore flex-shrinking log containers or automatically expand ready recordings.
 
 #### 5d — Guided Execution (Pause & Guide)
 
@@ -587,10 +613,11 @@ The `cu_system_prompt` pre-authorises this channel:
 #### 5f — Claude-Requested User Input
 
 This is part of the existing Claude Computer Use loop, not a separate agent. The
-`ClaudeComputerUseAgent` exposes four tools during interactive execution:
+`ClaudeComputerUseAgent` exposes these tools during interactive execution:
 
 ```text
 computer            → click, type, scroll, keypress, screenshot, etc.
+swipe               → custom gesture, parsed into left_click_drag
 set_text_field       → click, clear, and optionally replace one visible text field
 request_user_input  → pause and ask the operator for a required value
 complete_test_execution → immediately end and report the primary test
@@ -644,8 +671,11 @@ Claude sees a required value is missing
   → Claude resumes with normal `computer` actions
 ```
 
-The answer is run-only: it is kept in process memory for the pending tool call and is
-not added to project `source_memory`. Exact submitted values are redacted from optional Claude
+The answer is suite-run-only: it is kept in process memory, returned to the pending
+tool call, and reused when relevant in later tests in the same suite. It is not added
+to project `source_memory`. `backend/execution_inputs.py` builds the primary goal
+with saved description/setup, goal, expected result, and prior operator answers,
+so supplied test data is not dropped. Exact submitted values are redacted from optional Claude
 debug-message output, persisted `StepRecord` text, conclusions, and context-learning
 logs. Aborting a run marks matching pending requests cancelled and fires their events so
 the executor cannot remain blocked. Pending entries are also removed after an answer or
@@ -671,6 +701,7 @@ Backend selects next unresolved test
   → sends only that PRIMARY TEST goal + initial screenshot
   → interactive tools available:
        computer
+       swipe
        set_text_field
        request_user_input
        complete_test_execution
@@ -705,7 +736,7 @@ If unresolved tests remain and Phase 1 used structured completion:
        report_incidental_verifications {
          also_verified: [{ test_id, evidence }]
        }
-  → `computer`, `set_text_field`, `request_user_input`, and
+  → `computer`, `swipe`, `set_text_field`, `request_user_input`, and
     `complete_test_execution` are unavailable
 ```
 
@@ -826,6 +857,8 @@ Once both are loaded:
 - Guidance panel suppressed
 - "Back to Test Suite" footer link points to the runs list (`/$featureId/runs`)
 - All test rows are immediately clickable (no pending state)
+- Local evidence is resolved by run/test ID on this machine, including the source
+  test for incidental verification. Cloud history does not contain video URLs.
 
 **Key design principle — unified rendering:**  
 The `StepRecord` shape is identical whether the step comes from a live SSE `step` event or from the API's `TestResult.steps` array. `ActivityEntry extends Partial<StepRecord>`, so the same activity log component renders both live and replay data without any conditional logic.
@@ -836,6 +869,101 @@ The `StepRecord` shape is identical whether the step comes from a live SSE `step
 - `frontend/src/store/testSuiteExecutionStore.ts` → `loadPastRun`
 - `frontend/src/hooks/useProjectsQueries.ts` → `useFeatureTestRuns`, `useTestRunDetail`
 - `frontend/src/api/client.ts` → `CloudTestRun`, `CloudTestResult`, `CloudTestRunDetail`, `listTestRunsByFeature`, `getTestRunDetail`
+
+---
+
+## Local Test Recording Evidence (Implemented — local only)
+
+**Scope:** Save video and metadata locally only. No uploads, buckets, remote playback,
+or cloud recording schema are implemented. Existing cloud results remain separate.
+
+### Capture and persistence
+
+```text
+testSuiteExecutionStore → local execute request with recording_bridge
+  → backend/local_evidence.py wraps the production execution SSE generator
+  → private token-authenticated 127.0.0.1 bridge in Electron
+  → dedicated hidden recording renderer + MediaRecorder
+  → incremental WebM chunks + JSON metadata in Electron application data
+  → clariti-evidence protocol streams local video to the result player
+```
+
+- `frontend/electron/recordings.ts` owns capture, persistence, IPC, protocol serving,
+  export and deletion. `recording-page.ts` and `recording-preload.ts` isolate capture
+  from normal React navigation and expose only the necessary recording commands.
+- Capture matches the selected native window ID to Electron's `desktopCapturer`
+  source; never guess by title or fall back to the whole desktop. Windows window
+  listing now returns the native HWND rather than an enumeration index.
+- Silent VP8 WebM is recorded at approximately 20 fps / 1.8 Mbps. Files live under
+  `app.getPath('userData')/recordings/<sha256(ownerId)>/<recordingId>.webm`, with
+  matching JSON metadata. Validate IDs, scope lookups by account, and restrict IPC
+  and chunk senders; renderer requests cannot supply arbitrary filesystem paths.
+- Metadata links the recording to feature/run/test IDs, status, duration, byte size,
+  dimensions, error, and action markers (`stepNumber`, `offsetMs`). Markers contain
+  no thoughts or typed values. Shared frontend types live in
+  `frontend/src/types/recordings.ts`.
+- `backend/local_evidence.py` validates bridge port/token, bypasses environment HTTP
+  proxies, and waits for an actual captured frame before advancing past `test_start`.
+  It marks steps and stops before the primary `test_complete`; incidental results
+  do not start or stop another recording. Recording errors never change a verdict.
+- Python sends heartbeats every five seconds; Electron stops after 35 seconds
+  without one. Abort/disconnect/exception/quit attempt partial finalization. Startup
+  marks unfinished recordings partial/unavailable; hard-crash recovery is best effort.
+- Each recording is capped at 250 MB or 30 minutes, then stopped and marked partial.
+  There is no automatic retention deletion. Export copies a WebM through a save
+  dialog; confirmed deletion removes local video/metadata and keeps the test result.
+- `frontend/electron/webm.ts` adds duration using a bounded 64 KB header buffer and
+  streaming file copy. The read-only `clariti-evidence` protocol supports byte ranges
+  for seeking. Neither operation loads an entire recording into memory.
+
+### Player, offline access, and layout
+
+- `LocalEvidencePanel.tsx` starts **closed**, with `View video` / `Hide video`, an
+  accessible toggle, native video controls, speed selection, timestamp markers,
+  Download, and Delete. Switching displayed test/run remounts it closed.
+- While capture is active, the red recording dot blinks; reduced-motion preferences
+  use a static dot. Portrait video preserves aspect ratio in a bounded-height player
+  (maximum 440 px). Collapsing pauses playback; readiness never auto-opens it.
+- Activity `Watch` links expand and seek near the matching step. The log retains
+  its full natural height; expansion pushes it down inside the outer content scroll
+  area. There is no capped-height activity pane or nested activity scrollbar.
+- Settings' `LocalRecordingsLibrary.tsx` lists only local artifacts for the account
+  and permits playback after restart without fetching cloud projects or run history.
+- Ready, partial, unavailable, missing, and playback-error states are explicit.
+  Permission grants cannot reconstruct earlier unavailable recordings.
+- Video captures everything visible in the selected window, including operator
+  input. Automatic masking is not implemented. Separate OS dialogs can be omitted;
+  minimized/closed-window behavior depends on the OS capture stream. This capture
+  feature does not isolate the existing automation from desktop interference.
+
+### Verification and build identity (December 6, 2026)
+
+- Passed during implementation: 29 backend tests, TypeScript checking, Vite build,
+  five Node recording tests (two WebM and three permission tests), native Electron
+  capture/playback/seek checks, and fresh-process replay. Native fixtures cover
+  move/resize, markers, account separation, unavailable/partial evidence, deletion,
+  the offline library, blinking indicator, and sidebar-aware permission notice.
+- `execution-preview.tsx` mounts the actual execution route with cached fixture data;
+  the isolated smoke session makes no cloud/AI requests. It verifies default closed
+  state, reset on test selection, full-height logs, and displacement on expansion.
+  Latest measured log height stayed 1473.5 px while recording height grew from
+  62.5 to 657.49 px; the log moved down by the same amount.
+- A full `npm run build` (including PyInstaller) passed for the recording feature.
+  Subsequent UI builds reused that backend and reran TypeScript, Vite, and
+  electron-builder. Test/preview fixtures and nested release output are excluded
+  from packaged files; the capture preload is included.
+- Latest build: `frontend/release/recording-flow-fix/Clariti-1.0.2-arm64.dmg`.
+  The matching `mac-arm64/Clariti.app` was opened and checked on Myntra Past Runs:
+  recording initially closed; opening/closing worked. It was left closed.
+- Earlier screenshots came from the still-running
+  `frontend/release/permission-fix/mac-arm64/Clariti.app`; its archive lacked the
+  toggle. That old process was quit before opening 1.0.2. Do not infer a build was
+  installed just because it was generated: `/Applications` was not overwritten.
+- Builds are unsigned. These checks do not establish Windows capture support or
+  a fresh real Quickmart/emulator gesture-suite pass. Recheck the exact packaged
+  executable when reproducing permission or stale-UI reports.
+
+See `docs/local-test-recordings.md` for lifecycle details and verification commands.
 
 ---
 
@@ -912,6 +1040,15 @@ Production execution agent. Uses Anthropic's native Computer Use beta to control
 - `answer_user_input(tool_use_id, value)` — appends the operator's value as the matching custom-tool result in the same `self.messages` conversation, then calls Claude again
 - Runs synchronous Anthropic API calls via `await asyncio.to_thread()` to avoid blocking the FastAPI event loop (critical for pause/abort to work)
 - Maintains the complete per-test Anthropic message history in `self.messages`; every `_call()` resends that history, including previous screenshot tool results
+- If a response contains no executable actions, `step()` sends a fresh screenshot
+  and continuation text rather than an empty user-content array. Queued operator
+  guidance is preserved; no tool-result IDs are invented. This fixes the observed
+  Anthropic HTTP 400 for empty continuation messages.
+- Custom `swipe` tool calls are parsed into `left_click_drag`, with screenshot-space
+  start/destination and adjustable duration. Native drag destination is `coordinate`;
+  endpoints are validated, mouse release is protected on failure, and step logs
+  include both endpoints/duration. Guidance requires inspecting the settled result
+  and bounded retries; autoplay carousel motion alone cannot prove a swipe worked.
 - When `CLAUDE_CU_DEBUG_MESSAGES=true`, logs the sanitized request structure before each API call and response token usage afterward. Base64 image data and values supplied through `request_user_input` are redacted, but other text goals and operator guidance remain visible and may be sensitive.
 - Enables Anthropic's automatic five-minute prompt cache on every Computer Use request via `cache_control={"type": "ephemeral"}`. Live verification showed `cache_read_input_tokens` increasing on later turns, confirming that the growing conversation prefix is served as discounted cache reads.
 
@@ -1131,7 +1268,9 @@ pyautogui.mouseUp()
 - **SSE streams** use a custom `streamLocalFetch()` helper (native fetch, not Axios) because Axios does not support streaming
 - `executeTestsStream` accepts an optional `AbortSignal` (from `AbortController`) to cancel the fetch mid-stream
 - The local backend base URL is resolved dynamically via `getBaseUrl()` from `src/api/config.ts`
-- All cloud API calls pass the JWT token from `useAuthStore` in the request body (not headers), since the local backend proxies them
+- Direct cloud API calls use bearer authentication. Requests proxied through the
+  local orchestration backend carry the JWT in the relevant request body; the
+  local client forwards it to the authenticated cloud endpoint.
 
 ---
 
@@ -1161,6 +1300,7 @@ All React Query hooks live in `src/hooks/useProjectsQueries.ts`:
   status: 'idle' | 'running' | 'complete' | 'error' | 'aborted';
   tests: TestRun[];          // one entry per test case
   currentTestId: string | null;
+  evidenceRunId: string | null; // suite_start run_id; reset between executions
   activityLog: ActivityEntry[];  // ALL actions across ALL tests; each entry has testId
                                  // accumulates across tests — never reset per-test
   thinking: string;
@@ -1223,7 +1363,10 @@ Clariti.app/
           preload.js
 ```
 
-The Electron main process spawns `clariti-backend` as a **child process** on app startup and kills it on quit. The frontend continues to call `localhost:8000` exactly as it does today — no frontend changes required.
+The Electron main process spawns `clariti-backend` as a **child process** on app startup
+and kills it on quit. It selects a free local port, starting at 8000; the frontend
+resolves the actual backend URL through IPC. The packaged `dist-electron` also
+contains `recording-preload.js` for the dedicated capture renderer.
 
 ### Build Steps (in order)
 
@@ -1334,12 +1477,12 @@ cd backend && pyinstaller --onefile main.py --name clariti-backend ...
 # Step 2 — build Electron app
 cd frontend && npm run electron:build
 # → triggers: vite build && electron-builder
-# → outputs: frontend/release/Clariti-1.0.0.dmg
+# → outputs a versioned DMG under frontend/release/
 ```
 
 ### Electron Distribution — Current Status (Implemented)
 
-All TODOs below are **done**:
+Implemented distribution behavior (signing remains open):
 
 - **PyInstaller spec file** — `backend/clariti-backend.spec` exists with required hidden imports. It deliberately excludes `backend/data`.
 - **Startup readiness check** — `electron/main.ts` listens for Uvicorn's `"Application startup complete."` on stdout (reliable, no polling race condition)
@@ -1353,14 +1496,18 @@ All TODOs below are **done**:
 ```bash
 cd frontend && npm run build
 # npm first rebuilds backend/dist/clariti-backend, then packages Electron
-# Output: frontend/release/Clariti-1.0.0-arm64.dmg
+# Current default output: frontend/release/Clariti-1.0.2-arm64.dmg
 ```
+
+The latest verified UI artifact was built with an output-directory override:
+`frontend/release/recording-flow-fix/Clariti-1.0.2-arm64.dmg`. Older release
+directories remain on disk; verify the running executable path and version.
 
 ---
 
 ## Cloud Backend Deployment
 
-**Platform:** Render (free plan)
+**Platform:** Render; the investigated cloud instance had a 512 MB memory limit.
 **Database:** MongoDB Atlas (M0 free tier)
 
 ### Environment Variables (set in Render dashboard)
@@ -1390,8 +1537,10 @@ The frontend sends its existing JWT to the local backend. `BaseAgent` and
 `ClaudeComputerUseAgent` use `AnthropicGatewayClient`, which forwards the unchanged Claude
 request payload to authenticated `POST /api/v1/ai/inference`. The cloud backend alone owns
 `ANTHROPIC_API_KEY`; it calls Anthropic and returns a response that is rehydrated into the
-same SDK `Message` type expected by the existing agents. Screenshots and computer actions
-remain local; only the AI request/response crosses the gateway.
+same SDK `Message` type expected by the existing agents. Screenshot capture and
+computer action execution happen locally; screenshot images are included in the AI
+payload sent through the cloud gateway to Anthropic. Local recording video and its
+metadata are never included in these requests.
 
 Each user stores `free_credit_microusd`, `spent_microusd`, `ai_access_status`, and a
 short-lived active-request lease. One dollar equals 1,000,000 micro-USD. Before a request,
@@ -1445,14 +1594,55 @@ validated for Haiku 4.5 execution and post-run learning.
 
 ---
 
+## Hosted AI 502 / Memory Incident (Diagnosed — remediation open)
+
+For Myntra's `Logged Out User Check`, run `6b13d47f98117079a141557b`, Render Events
+confirmed instance `l6cm9` exceeded **512 MB** on December 5, 2026 at 2:41 PM IST.
+Logs show restart at 2:41:59 PM and startup complete at 2:42:20 PM. Another OOM
+occurred December 3. The service then recovered; a later health 200 cannot explain
+away the earlier interruption.
+
+- The second test's last successful inference was at 2:41:50.727 PM, with its last
+  saved action at 2:41:51.530 PM and the next lease at 2:41:57.438 PM. The restart
+  interrupted inference and ordinary cloud persistence. Desktop fallback text was
+  `Hosted AI request failed (502)` because no JSON `detail` could be extracted.
+  This was an infrastructure interruption, not proof of a Myntra assertion failure
+  or an Anthropic-originated error.
+- The first case persisted a pass; the second result and run remained `running`,
+  and the third result was not created. Learning also failed. The stale account
+  request flag has the existing 300-second lease-recovery mechanism; it alone does
+  not establish permanent lockout. Local video survived independently.
+- The exact memory allocation is **not profiled**. Full screenshot conversation
+  history grows each turn; batched successful tool results repeat the final image,
+  and base64/JSON/SDK serialization can overlap in memory. These are code-backed
+  leads, not a measured leak. Prompt caching does not remove bytes from requests.
+  Per-account request leases are not a global memory/concurrency bound.
+- Next work: measure payload size, image counts, baseline/peak RSS, and concurrency;
+  then bound historical images/duplicate payloads and memory concurrency. Add
+  explicit infrastructure/incomplete status and interrupted-run reconciliation.
+  Increasing memory provides headroom but does not establish an allocation fix.
+- The failed run also logged unsupported `Page_Down` and `swipe` actions. These
+  are separate executor findings requiring packaged-version verification; current
+  source maps custom `swipe` to `left_click_drag`. No fresh Myntra gesture run has
+  established their resolution, and they did not cause the hosted 502.
+
+No hosting/billing/deployment change, production lease reset, or run-data repair
+was performed. Investigation evidence and Render source link are in
+`docs/myntra-logged-out-502-investigation.md`.
+
+---
+
 ## macOS Permissions (Runtime — cannot be pre-granted)
 
 | Permission | Used for | Granted by |
 |-----------|---------|-----------|
-| Screen Recording | `mss` window capture, `CGWindowListCopyWindowInfo` | System Settings → Privacy → Screen Recording |
+| Screen Recording | Backend `mss` screenshots/window listing; Electron selected-window video | System Settings → Privacy & Security → Screen Recording |
 | Accessibility | `pyautogui` clicks/keyboard | System Settings → Privacy → Accessibility |
 
-**Important:** macOS TCC attributes permissions to the **calling process**. `clariti-backend` (the PyInstaller binary) needs its own TCC entries — it does NOT inherit Clariti.app's grants.
+**Important:** macOS TCC attributes permissions to the calling/responsible process.
+Backend screenshot/input checks and Electron video checks are separate; do not infer
+one from the other. Dev terminal, development Electron, and packaged Clariti can have
+different grant attribution. Inspect the actual executable and System Settings entry.
 
 **Permission functions in `backend/windows.py`:**
 
@@ -1461,7 +1651,25 @@ validated for Haiku 4.5 execution and post-run learning.
 | `check_permissions()` | Passive preflight read — uses `CGPreflightScreenCaptureAccess` + `AXIsProcessTrusted`. No dialog shown. |
 | `request_permissions(type)` | Actively triggers native macOS dialogs — `CGRequestScreenCaptureAccess()` for screen recording, `AXIsProcessTrustedWithOptions({"AXTrustedCheckOptionPrompt": True})` for accessibility. |
 
-**Startup behaviour (`backend/main.py` lifespan):** `request_permissions("all")` is called at startup so both macOS permission dialogs fire immediately when the backend starts — in both the DMG build and local dev (`python3 main.py`). Previously only `check_permissions()` (passive) was called, which meant the accessibility dialog never appeared in dev mode.
+**Backend startup (`backend/main.py` lifespan):** `request_permissions("all")`
+actively requests access in packaged and dev runs. macOS decides whether to show
+a dialog; passive `check_permissions()` never requests consent.
+
+**Electron video permission fix:** The earlier recorder returned unavailable after
+a passive `getMediaAccessStatus('screen')` check, before reaching a consent request.
+Python's startup request did not establish Electron capture access.
+`frontend/electron/screen-permission.ts` now calls the existing packaged
+`node-mac-permissions.askForScreenCaptureAccess()` from Electron once automatically
+per launch, with a recorder-start fallback. Explicit `request-screen-recording` IPC
+can reopen Settings after denial. The helper checks the resulting status and never
+assumes access was granted.
+
+`ScreenRecordingNotice.tsx` polls status and rechecks on focus. In `/app` it renders
+inside `SidebarInset`, so text cannot slide underneath the fixed sidebar; the root
+renders it separately only outside that layout. Its Allow screen recording button
+requests consent/opens Settings. After enabling Clariti, fully quit/reopen and rerun
+the test. Earlier unavailable recordings cannot be reconstructed. A new macOS prompt
+is not guaranteed on every launch or after a denial.
 
 **Endpoints:**
 - `GET /permissions` — calls `check_permissions()`, returns `{ screen_recording: bool, accessibility: bool }` (passive, no dialog)
