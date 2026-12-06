@@ -47,8 +47,8 @@ function findFreePort(preferred: number): Promise<number> {
 // Polling a port is unreliable because a stale instance from a previous session
 // can answer the health-check before the new backend even starts.
 
-// A fresh PyInstaller launch can spend ~40s loading extracted native libraries.
-function startBackend(timeoutMs = 90_000): Promise<void> {
+// A cold PyInstaller launch can spend over a minute loading native libraries.
+function startBackend(timeoutMs = 120_000): Promise<void> {
   return new Promise((resolve, reject) => {
     const backendBin = path.join(process.resourcesPath, 'backend', 'clariti-backend');
 

@@ -84,6 +84,9 @@ final class WindowController {
         try await windows().filter { $0.window.windowLayer == 0 && $0.frame.width > 80 && $0.frame.height > 60 }.sorted { ($0.window.owningApplication?.applicationName ?? "") < ($1.window.owningApplication?.applicationName ?? "") }.map(\.json)
     }
     func select(_ parameters: [String: Any]) async throws -> [String: Any] {
+        guard session == nil || session == parameters["session_id"] as? String else {
+            throw ControlError("busy", "Another run owns input. Stop it before starting another.")
+        }
         let available = try await windows()
         guard let session = parameters["session_id"] as? String, !session.isEmpty,
               let id = UInt32(parameters["window_id"] as? String ?? ""),
@@ -100,6 +103,7 @@ final class WindowController {
             throw ControlError("stale_session", "This session no longer owns the native controller.")
         }
     }
+    func releaseSession() { session = nil }
     func resolve(_ parameters: [String: Any], checkExpected: Bool = false) async throws -> TargetWindow {
         try requireSession(parameters["session_id"])
         let available = try await windows().filter { $0.pid == pid }
@@ -120,6 +124,12 @@ final class WindowController {
             throw ControlError("window_closed", "The selected window closed. Select another window to continue.")
         }
         currentID = target.id
+        if checkExpected, let bounds = parameters["window_bounds"] as? [String: Any] {
+            let actual = ["left": target.frame.minX, "top": target.frame.minY, "width": target.frame.width, "height": target.frame.height]
+            guard actual.allSatisfy({ key, value in number(bounds[key]).map { abs($0 - value) < 1 } ?? false }) else {
+                throw ControlError("window_changed", "Window geometry changed. Observe again before sending input.")
+            }
+        }
         if checkExpected, let expected = parameters["window_id"] as? String, expected != String(target.id) {
             throw ControlError("window_changed", "The app changed windows. Observe the new window before acting.")
         }

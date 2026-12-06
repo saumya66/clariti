@@ -57,6 +57,9 @@ async def create_session(body: StartSession, request: Request):
 @router.get("/sessions/{session_id}")
 async def get_session(session_id: str, request: Request, preview: bool = False):
     try:
+        from execution_engine import previews, get_preview
+        if session_id in previews:
+            return await get_preview(session_id, bearer(request)).snapshot()
         result = manager.get(session_id, bearer(request)).public()
         return {key: result[key] for key in ("id", "status", "phase", "window", "frame")} if preview else result
     except Exception as exc:
@@ -66,6 +69,11 @@ async def get_session(session_id: str, request: Request, preview: bool = False):
 @router.post("/sessions/{session_id}/control")
 async def control_session(session_id: str, body: Control, request: Request):
     try:
+        from execution_engine import previews, get_preview
+        if session_id in previews:
+            engine = get_preview(session_id, bearer(request))
+            await engine.control(body.command)
+            return await engine.snapshot()
         session = manager.get(session_id, bearer(request))
         await manager.control(session, body.command, body.text)
         return session.public()

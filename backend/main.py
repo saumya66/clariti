@@ -61,6 +61,8 @@ from execution_learning import (
 )
 from execution_inputs import build_execution_goal
 from local_evidence import LocalEvidence, RecordingBridgeConfig
+from execution_engine import NativeExecutionEngine, previews as execution_previews
+from computer_use.native import NativeBridgeConfig
 from vision import (
     calculate_click_coordinates,
     detect_element,
@@ -247,6 +249,7 @@ async def lifespan(app: FastAPI):
     
     # Shutdown
     await computer_use_manager.close()
+    await asyncio.gather(*(engine.close() for engine in execution_previews.values() if not engine.closed), return_exceptions=True)
     print("Clariti server shutting down...")
 
 
@@ -363,6 +366,7 @@ class AutoRequest(BaseModel):
 class CURequest(BaseModel):
     """Request body for the /cu/stream endpoint (Computer Use)."""
     instruction: str
+    native_bridge: NativeBridgeConfig | None = None
     window_title: Optional[str] = None
     max_steps: int = 25
     cloud_token: Optional[str] = None
@@ -2282,6 +2286,24 @@ async def claude_computer_use_stream(request: CURequest):
     Event types: start, thinking, action, complete, error
     """
 
+    engine = None
+    bound_window = None
+    if sys.platform == "darwin":
+        if request.native_bridge is None:
+            raise HTTPException(status_code=400, detail="Native execution requires the updated Clariti desktop app.")
+        if not request.window_title:
+            raise HTTPException(status_code=400, detail="Select a target window before execution.")
+        async def control_single(command):
+            if command == "stop":
+                await engine.cancel()
+            else:
+                engine.status = "paused" if command == "pause" else "running"
+        engine = NativeExecutionEngine(request.native_bridge, "single-instruction", control_single)
+        try:
+            bound_window = await engine.resolve(request.window_title)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     async def event_generator():
         window_title = request.window_title
 
@@ -2306,7 +2328,7 @@ async def claude_computer_use_stream(request: CURequest):
                 yield f"data: {json.dumps({'event': 'error', 'message': f'Window resolution failed: {str(e)}'})}\n\n"
                 return
 
-        window = get_window_by_title(window_title)
+        window = bound_window if engine else get_window_by_title(window_title)
         if not window:
             yield f"data: {json.dumps({'event': 'error', 'message': f'Window not found: {window_title}'})}\n\n"
             return
@@ -2321,24 +2343,29 @@ async def claude_computer_use_stream(request: CURequest):
             yield f"data: {json.dumps({'event': 'error', 'message': str(e)})}\n\n"
             return
 
-        activate_window(window)
-        time.sleep(0.5)
+        if engine is None:
+            activate_window(window)
+            await asyncio.sleep(0.5)
 
         yield f"data: {json.dumps({'event': 'start', 'goal': request.instruction, 'window': window_title, 'max_steps': request.max_steps, 'model': agent.model})}\n\n"
         await asyncio.sleep(0)
 
         try:
-            screenshot_bytes = capture_window(window)
+            screenshot_bytes = await engine.capture(agent) if engine else await asyncio.to_thread(capture_window, window)
         except Exception as e:
             yield f"data: {json.dumps({'event': 'error', 'message': f'Screenshot failed: {str(e)}'})}\n\n"
             return
 
         print(f"[Claude-CU] Starting — goal: {request.instruction}")
-        cu_response = agent.start(request.instruction, screenshot_bytes)
+        cu_response = await asyncio.to_thread(agent.start, request.instruction, screenshot_bytes)
 
         step_num = 0
 
         for turn in range(request.max_steps):
+            if engine and engine.cancelled:
+                break
+            while engine and engine.status == "paused":
+                await asyncio.sleep(0.1)
             if cu_response.thinking:
                 yield f"data: {json.dumps({'event': 'thinking', 'text': cu_response.thinking})}\n\n"
                 await asyncio.sleep(0)
@@ -2354,6 +2381,8 @@ async def claude_computer_use_stream(request: CURequest):
             tool_use_ids: list[str] = []
 
             for action in cu_response.actions:
+                if engine and engine.cancelled:
+                    break
                 step_num += 1
 
                 if action.action == "screenshot":
@@ -2376,7 +2405,7 @@ async def claude_computer_use_stream(request: CURequest):
 
                 try:
                     print(f"[Claude-CU] Step {step_num}: {action.action}({step_data['args']})")
-                    result = execute_claude_action(action, window)
+                    result = await engine.perform(action) if engine else await asyncio.to_thread(execute_claude_action, action, window)
                     step_data["success"] = True
                     step_data["result"] = result
                 except Exception as e:
@@ -2389,15 +2418,15 @@ async def claude_computer_use_stream(request: CURequest):
                 yield f"data: {json.dumps({'event': 'action', 'step': step_data})}\n\n"
                 await asyncio.sleep(0)
 
-            time.sleep(1.0)
+            await asyncio.sleep(1.0)
 
             try:
-                screenshot_bytes = capture_window(window)
+                screenshot_bytes = await engine.capture(agent) if engine else await asyncio.to_thread(capture_window, window)
             except Exception as e:
                 yield f"data: {json.dumps({'event': 'error', 'message': f'Screenshot failed: {str(e)}'})}\n\n"
                 break
 
-            cu_response = agent.step(tool_use_ids, screenshot_bytes)
+            cu_response = await asyncio.to_thread(agent.step, tool_use_ids, screenshot_bytes)
 
         success = cu_response.is_done
         status = "success" if success else ("max_steps_reached" if step_num >= request.max_steps else "failed")
@@ -2405,7 +2434,7 @@ async def claude_computer_use_stream(request: CURequest):
         yield f"data: {json.dumps({'event': 'complete', 'status': status, 'success': success, 'steps_taken': step_num, 'final_message': cu_response.text or ''})}\n\n"
 
     return StreamingResponse(
-        event_generator(),
+        engine.wrap(event_generator(), LocalEvidence(None, owner_id="local", feature_id="single", window_id=bound_window.id)) if engine else event_generator(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -2817,6 +2846,7 @@ async def get_test_plan(context_id: str):
 
 class ExecuteTestsRequest(BaseModel):
     """Request to execute generated tests."""
+    native_bridge: NativeBridgeConfig | None = None
     window_title: str
     test_ids: list = None  # If None, execute all tests
     provider: str = "claude"
@@ -2906,21 +2936,30 @@ async def execute_tests_stream(context_id: str, request: ExecuteTestsRequest):
         test_cases = [tc for tc in test_cases if tc.get("id") in request.test_ids]
         print(f"[EXECUTE] After filtering: {len(test_cases)} tests")
     
-    # Validate window
-    print(f"[EXECUTE] Looking for window: {request.window_title}")
-    try:
+    engine = None
+    if sys.platform == "darwin":
+        if request.native_bridge is None:
+            raise HTTPException(status_code=400, detail="Open this run in the updated Clariti desktop app; the native bridge is required.")
+
+        async def control_native(command):
+            if command == "stop":
+                await abort_execution(context_id)
+            elif command == "pause":
+                await pause_execution(context_id)
+            elif command == "resume":
+                await resume_execution(context_id, ResumeExecutionRequest())
+
+        engine = NativeExecutionEngine(request.native_bridge, context_id, control_native)
+        engine.execution_id = request.execution_id or engine.id
+        try:
+            window = await engine.resolve(request.window_title)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
         window = get_window_by_title(request.window_title)
         if not window:
-            print(f"[EXECUTE] ✗ Window not found: {request.window_title}")
-            raise HTTPException(status_code=404, detail=f"Window not found: {request.window_title}")
-        print(f"[EXECUTE] ✓ Window found: {window.title} (app: {window.app_name})")
-        print(f"[EXECUTE] Window bounds: left={window.bounds.left}, top={window.bounds.top}, width={window.bounds.width}, height={window.bounds.height}")
-    except HTTPException:
-        raise
-    except Exception as e:
-        print(f"[EXECUTE] ✗ Error finding window: {e}")
-        raise HTTPException(status_code=500, detail=f"Error finding window: {str(e)}")
-    
+            raise HTTPException(status_code=404, detail="Selected window is no longer available.")
+
     print(f"[EXECUTE] Starting async test suite execution...")
     print(f"{'='*80}\n")
     
@@ -3076,6 +3115,8 @@ async def execute_tests_stream(context_id: str, request: ExecuteTestsRequest):
         # Operator-supplied test data lasts for this suite invocation only.
         suite_operator_input_values: list[str] = []
         for test_idx, test_case in enumerate(test_cases):
+            if abort_flags.get(context_id):
+                break
             test_id = _test_case_id(test_case, test_idx)
             test_title = test_case.get("title", "Unknown Test")
 
@@ -3158,11 +3199,12 @@ async def execute_tests_stream(context_id: str, request: ExecuteTestsRequest):
                     yield f"data: {json.dumps({'event': 'test_complete', 'test_id': test_id, 'status': 'failed', 'steps_executed': 0})}\n\n"
                     continue
 
-                activate_window(window)
-                await asyncio.sleep(0.5)
+                if engine is None:
+                    activate_window(window)
+                    await asyncio.sleep(0.5)
 
                 try:
-                    screenshot_bytes = await asyncio.to_thread(capture_window, window)
+                    screenshot_bytes = await engine.capture(agent) if engine else await asyncio.to_thread(capture_window, window)
                 except Exception as e:
                     yield f"data: {json.dumps({'event': 'step_error', 'test_id': test_id, 'step_number': 0, 'error': f'Screenshot failed: {str(e)}'})}\n\n"
                     suite_results["failed"] += 1
@@ -3295,6 +3337,8 @@ async def execute_tests_stream(context_id: str, request: ExecuteTestsRequest):
                     print(f"[EXECUTE-CU] Turn {turn + 1}: Claude returned {action_count} action(s) → {action_names}")
 
                     for action in cu_response.actions:
+                        if abort_flags.get(context_id):
+                            break
                         step_num += 1
 
                         if action.action == "screenshot":
@@ -3370,7 +3414,7 @@ async def execute_tests_stream(context_id: str, request: ExecuteTestsRequest):
                         else:
                             try:
                                 print(f"[EXECUTE-CU] Step {step_num}: {action.action}")
-                                result = await asyncio.to_thread(execute_claude_action, action, window)
+                                result = await engine.perform(action) if engine else await asyncio.to_thread(execute_claude_action, action, window)
                                 step_data['success'] = True
                                 step_data['coordinates'] = result.get("coordinates")
                                 if action.action == "left_click_drag":
@@ -3427,7 +3471,7 @@ async def execute_tests_stream(context_id: str, request: ExecuteTestsRequest):
                     await asyncio.sleep(1.0)
 
                     try:
-                        screenshot_bytes = await asyncio.to_thread(capture_window, window)
+                        screenshot_bytes = await engine.capture(agent) if engine else await asyncio.to_thread(capture_window, window)
                     except Exception as e:
                         print(f"[EXECUTE-CU] Screenshot failed: {e}")
                         break
@@ -3928,8 +3972,24 @@ async def execute_tests_stream(context_id: str, request: ExecuteTestsRequest):
     
     evidence = LocalEvidence(request.recording_bridge,
         owner_id=request.cloud_user_id, feature_id=context_id, window_id=window.id)
+
+    async def managed_suite():
+        source = execute_test_suite()
+        try:
+            async for message in source:
+                yield message
+        finally:
+            await source.aclose()
+            abort_flags.pop(context_id, None)
+            pause_flags.pop(context_id, None)
+            pause_resume_events.pop(context_id, None)
+            pause_guidance.pop(context_id, None)
+            for request_id, pending in list(pending_user_inputs.items()):
+                if pending.get("context_id") == context_id and pending.get("execution_id") == request.execution_id:
+                    pending_user_inputs.pop(request_id, None)
+
     return StreamingResponse(
-        evidence.wrap(execute_test_suite()),
+        evidence.wrap(engine.wrap(managed_suite(), evidence) if engine else managed_suite()),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -4018,6 +4078,9 @@ async def pause_execution(context_id: str):
     Signal the execution loop to pause after the current step completes.
     The loop will emit a 'paused' SSE event and wait for a resume call.
     """
+    for active_engine in list(execution_previews.values()):
+        if active_engine.context_id == context_id and not active_engine.closed:
+            active_engine.status = "paused"
     pause_flags[context_id] = True
     print(f"[PAUSE] ⏸  Pause requested for context {context_id} — agent will pause after current step")
     return {"success": True, "message": "Pause signal sent. Agent will pause after the current step."}
@@ -4028,6 +4091,9 @@ async def resume_execution(context_id: str, request: ResumeExecutionRequest):
     """
     Resume execution after a manual pause, optionally injecting guidance text.
     """
+    for active_engine in list(execution_previews.values()):
+        if active_engine.context_id == context_id and not active_engine.closed:
+            active_engine.status = "running"
     if request.guidance:
         pause_guidance[context_id] = request.guidance
 
@@ -4043,13 +4109,26 @@ async def resume_execution(context_id: str, request: ResumeExecutionRequest):
 
 
 @app.post("/feature/{context_id}/execute/abort")
-async def abort_execution(context_id: str):
+async def abort_execution(context_id: str, request: Request = None):
     """
     Immediately abort the execution loop for this context.
     The loop checks this flag at the start of every step and will break out.
     Any active pause-wait event is also fired so the loop isn't stuck waiting.
     """
+    if request is not None:
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        requested_id = body.get("execution_id")
+        active = next((engine for engine in execution_previews.values()
+                       if engine.context_id == context_id and not engine.closed), None)
+        if requested_id and sys.platform == "darwin" and (active is None or requested_id != active.execution_id):
+            raise HTTPException(status_code=409, detail="Abort belongs to an earlier execution.")
     abort_flags[context_id] = True
+    for active_engine in list(execution_previews.values()):
+        if active_engine.context_id == context_id and not active_engine.closed:
+            await active_engine.cancel()
     # If the loop is currently waiting on a manual pause, unblock it so it can exit
     evt = pause_resume_events.get(context_id)
     if evt:

@@ -382,6 +382,15 @@ export async function executeAuto(request: ExecutionRequest): Promise<AutoRespon
 
 // Get screenshot of a window
 export async function getWindowScreenshot(windowTitle: string): Promise<string> {
+  if (window.electronAPI?.platform === 'darwin') {
+    const targets = await window.electronAPI.computerUseCall('windows') as import('../types/computer-use').AppWindow[];
+    const matches = targets.filter(target => target.title === windowTitle);
+    if (matches.length !== 1) throw new Error('Refresh and select a uniquely named app window.');
+    const frame = await window.electronAPI.computerUseCall('preview_window', {
+      pid: matches[0].pid, window_id: matches[0].id,
+    }) as import('../types/computer-use').WindowFrame;
+    return frame.image;
+  }
   const response = await apiClient.get<{ screenshot: string }>(
     `/screenshot?window_title=${encodeURIComponent(windowTitle)}`
   );
@@ -726,6 +735,7 @@ export interface TestSuiteStartEvent {
   window: string;
   total_tests: number;
   run_id: string;
+  native_preview?: { id: string; token: string };
 }
 
 export interface TestStartEvent {
@@ -902,10 +912,12 @@ export async function executeTestsStream(
   callbacks: ExecutionCallbacks,
   signal?: AbortSignal
 ): Promise<void> {
+  const nativeBridge = window.electronAPI?.platform === 'darwin'
+    ? await window.electronAPI.getComputerUseBridge() : undefined;
   const response = await streamFetch(`/feature/${contextId}/execute`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(request),
+    body: JSON.stringify({ ...request, native_bridge: nativeBridge }),
     signal,
   });
 
@@ -937,6 +949,12 @@ export async function executeTestsStream(
               const event = JSON.parse(jsonStr) as TestExecutionEvent;
               switch (event.event) {
                 case 'suite_start':
+                  if (event.native_preview) {
+                    const preview = event.native_preview;
+                    void getBaseUrl().then(baseUrl => window.electronAPI?.showComputerUsePreview({
+                      baseUrl, sessionId: preview.id, controlToken: preview.token,
+                    })).catch(() => { /* Preview availability does not change a test verdict. */ });
+                  }
                   callbacks.onSuiteStart?.(event);
                   break;
                 case 'test_start':
@@ -1403,6 +1421,8 @@ export async function executeCUStream(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      native_bridge: window.electronAPI?.platform === 'darwin'
+        ? await window.electronAPI.getComputerUseBridge() : undefined,
       instruction: request.instruction,
       window_title: request.window_title,
       max_steps: request.max_steps || 25,

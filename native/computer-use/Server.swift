@@ -35,6 +35,7 @@ final class ControlServer {
                 let current = action; current?.cancel(); input.release()
                 _ = try? await current?.value
                 action = nil
+                windows.releaseSession()
                 result = ["cancelled": true]
             default: throw ControlError("unknown_method", "Unknown native method.")
             }

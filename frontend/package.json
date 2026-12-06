@@ -1,6 +1,6 @@
 {
   "name": "clariti-desktop",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "Clariti - Visual QA Agent Desktop App",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -84,7 +84,10 @@
       "output": "release"
     },
     "extraResources": [
-      { "from": "native-dist", "to": "native" },
+      {
+        "from": "native-dist",
+        "to": "native"
+      },
       {
         "from": "../backend/dist/clariti-backend",
         "to": "backend/clariti-backend"

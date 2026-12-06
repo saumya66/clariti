@@ -5,7 +5,7 @@ alwaysApply: false
 
 # Moonshot — Architecture & Flows Reference
 
-**Last reconciled: December 6, 2026.** Desktop version: **1.0.2**. Local recording,
+**Last reconciled: December 7, 2026.** Desktop version: **1.1.0**. Local recording,
 permission, and execution-layout changes are implemented and verified below. The
 hosted-AI memory failure is diagnosed; infrastructure remediation remains open.
 Detailed evidence: `docs/local-test-recordings.md`,
@@ -15,6 +15,84 @@ Detailed evidence: `docs/local-test-recordings.md`,
 **Moonshot** is an AI-powered QA automation platform. It lets users create test suites from app screenshots/text context, generate test cases with AI, and execute them autonomously on real running apps using an AI vision agent.
 
 ---
+
+## Native macOS execution — version 1.1.0
+
+POC checkpoint: branch `codex/background-computer-use-poc`, commit `a7bc148` (pushed).
+Production migration: branch `codex/native-execution-engine`, based on that checkpoint.
+
+Normal macOS suite execution now follows:
+
+```text
+Existing feature/test workflow + ClaudeComputerUseAgent + original prompts
+    → NativeExecutionEngine (backend/execution_engine.py)
+    → authenticated Electron loopback bridge
+    → Swift helper (native/computer-use)
+    → selected app process/window
+    ← exact-window screenshots and dispatch results
+```
+
+- The existing `/feature/{context_id}/execute` harness still owns test selection,
+  setup/context, operator input, sensitive-input checks, guidance, batching,
+  completion reports, incidental verification, cloud results and context learning.
+  Agent implementations, prompt constants, execution-goal and learning helpers were
+  not rewritten. The freeform `/claude-cu/stream` route also uses native execution
+  on macOS; it retains its existing agent rather than the POC playground prompt.
+- Electron sends `native_bridge` only to the local execution backend. macOS desktop
+  execution requires that bridge and never silently falls back to PyAutoGUI. Windows
+  keeps its existing foreground execution. Unused `/act`, `/chain`, `/auto` debug
+  endpoints remain legacy; they are not called by the supported suite workflow.
+- Window selection binds a unique exact title to a PID/window ID; duplicate titles
+  are rejected. Input ownership is exclusive in the native helper, including between
+  the playground and production runs. A canceled same-feature run must finish
+  cleanup before another starts. An abort with a mismatched execution ID is rejected
+  while another native run owns that feature.
+- Observations carry image pixels and logical window bounds. Native dispatch checks
+  both the expected window ID and geometry. Dialog/resize/move changes require a new
+  observation; the helper does not click stale coordinates. Preview frames are cached
+  separately and cannot replace the frame on which Claude based its pending actions.
+- `suite_start.native_preview` supplies a separate local control token. The existing
+  floating preview shows normal suite execution and controls the existing pause,
+  resume and abort handlers. Preview polling is capped to one capture per 500 ms;
+  completed runs retain the final frame without ongoing capture. At most 20 closed
+  preview records are retained as new runs open.
+- Stop cancels native input immediately and late actions are refused. Stream cleanup
+  releases input and closes its transport even on disconnect. Pause retains the
+  harness's existing turn boundary. Cloud inference already in flight may finish.
+- Recordings retain the existing local-only evidence bridge. A followed window change
+  starts a new recording segment for the same test. Hosted inference still receives
+  the screenshots/instructions required by the existing agent.
+- An accepted event means **input sent**, not an Android touch acknowledgement or a
+  passing assertion. Android thumbnail/carousel interactions and Stage Manager capture
+  remain unqualified; see `docs/background-computer-use-poc.md`. No universal app,
+  Simulator, multi-touch, or Windows-native parity is asserted.
+- Existing React layouts, styles, result/replay UI and cloud result contracts remain
+  in place. The migration changes local execution plumbing and adds floating preview
+  metadata, not a replacement test workflow.
+
+Build from `frontend`:
+
+```sh
+npm run build -- --mac dmg --arm64 -c.directories.output=release/native-execution-engine
+```
+
+Artifacts: `release/native-execution-engine/mac-arm64/Clariti.app` and
+`release/native-execution-engine/Clariti-1.1.0-arm64.dmg`. These are local Apple Silicon
+builds, not Developer ID signed/notarized. A cold bundled Python launch was observed
+at about 85 seconds; Electron allows 120 seconds for the startup signal. Quit the
+previous Clariti instance before opening this version; the production account/storage
+profile is reused. Development continues using its separate profile.
+
+Verification: 53 backend tests pass, including the **actual production suite harness**
+with fake native/model effects and foreground activation, desktop capture and PyAutoGUI
+set to fail if invoked. Tests cover observation/preview separation, late-action refusal,
+cleanup, preview authentication, same-feature restart ownership and stale aborts.
+TypeScript, the frontend/native builds, three transport tests and the Electron POC UI
+smoke pass. The real native helper's ownership/cancel/rebind protocol was exercised
+without sending input. Packaged backend startup/API and DMG integrity were checked.
+The packaged harness and engine bytecode were also compared against the final source
+to exclude stale build artifacts. These checks do not replace real Claude-directed suite validation in target apps or
+prove emulator gesture correctness. No unattended live customer workflow was run.
 
 ## System Architecture
 
@@ -382,7 +460,7 @@ testSuiteExecutionStore.startExecution()
   →  creates a fresh AbortController (_abortController)
   →  creates a fresh browser UUID (`execution_id`) for this run
   →  POST /feature/{featureId}/execute (local backend SSE)
-     body: { execution_id, window_title, provider: "claude", cloud_feature_id, cloud_user_id, cloud_token, recording_bridge? }
+     body: { execution_id, window_title, provider: "claude", cloud_feature_id, cloud_user_id, cloud_token, recording_bridge?, native_bridge? }
 ```
 
 Electron supplies optional `recording_bridge` credentials only to the local execution
@@ -421,7 +499,7 @@ Local Backend (/feature/{featureId}/execute  →  execute_tests_stream generator
     a. SSE: { event: "test_start", test_id, title, goal, test_number, total_tests }
     b. POST /api/v1/test-results/ (cloud) with status="running"  →  get cloud_result_id
        (early creation so steps can be appended in real-time)
-    c. Check abort_flags[execution_id]  →  stop the whole suite if set
+    c. Check abort_flags[context_id]  →  stop the whole suite if set
     d. Initialise ClaudeComputerUseAgent(system_prompt=cu_system_prompt)
     e. agent.start(goal, screenshot)  →  first action
     f. TURN LOOP (max 30 turns, each turn = 1 API call):
@@ -434,7 +512,7 @@ Local Backend (/feature/{featureId}/execute  →  execute_tests_stream generator
            · Return the submitted value to the same Claude conversation as the matching
              `tool_result`, then continue this turn loop
        - FOR EACH action in cu_response.actions (may be 1 or many):
-           · Execute action via pyautogui (wrapped in asyncio.to_thread)
+           · Execute action via NativeExecutionEngine on macOS; legacy PyAutoGUI on Windows
            · Build StepRecord dict: { step_number, action, type, description, target, value,
                                       reasoning, success, coordinates, confidence, error, timestamp }
            · SSE: { event: "step", ...StepRecord }   ← same shape as what's stored in DB
@@ -445,9 +523,9 @@ Local Backend (/feature/{featureId}/execute  →  execute_tests_stream generator
                      await asyncio.Event (pause_resume_events[context_id])
                      inject any pause_guidance via agent.inject_guidance()
        - sleep(1.0) — wait for UI to settle
-       - capture_window() → fresh screenshot
+       - engine.capture(agent) → fresh native screenshot on macOS; legacy capture on Windows
        - agent.step(tool_use_ids, screenshot) → next response  ← 1 API call for all N actions
-       - Check abort_flags[execution_id]  →  break if set
+       - Check abort_flags[context_id]  →  break if set
        - If Claude calls `complete_test_execution`:
            · Reject it if mixed with computer or input-request tools
            · Read `{ primary_status, conclusion }`
@@ -555,27 +633,17 @@ User submits guidance (or clicks "Skip & Resume"):
 ```
 
 **Abort run:**
+```text
+Frontend aborts its SSE reader and posts /feature/{id}/execute/abort with execution_id.
+For an active native run, a mismatched ID is rejected. The handler sets the existing
+context abort flag, cancels native input immediately, and wakes input/pause waits.
+The loop refuses later actions and stops subsequent tests. Stream finalization closes
+the native transport; the preview remains stopped and refuses further controls.
 ```
-Frontend
-  →  isAbortPending = true  (immediate visual feedback)
-  →  _abortController.abort()  →  kills SSE fetch stream on frontend
-  →  POST /feature/{id}/execute/abort  { execution_id }
-  →  Backend verifies the submitted execution_id still matches the active run
-  →  Backend: abort_flags[execution_id] = {
-       reason, requested_at, requested_by, context_id
-     }
-              unblocks any pending pause/guidance asyncio.Events
 
-After current step:
-  →  Backend checks abort_flags  →  breaks execution loop
-  →  Outer suite loop stops; later tests are not started
-  →  SSE stream ends (or frontend already disconnected)
-
-Stale abort protection:
-  →  Every run has a unique execution_id even when it reuses the same feature/context ID
-  →  An abort carrying an older execution_id is logged and ignored
-  →  Starting a new run marks any previous active execution as superseded
-  →  StreamingResponse BackgroundTask cleans abort/active state even if the SSE client disconnects
+Execution flags and guidance remain keyed by context in the existing harness. Native
+ownership prevents overlapping live runs; same-context restart waits for the old run's
+cleanup. This is not a general distributed scheduler or persistent job queue.
 
 Frontend store
   →  In-progress test marked as "skipped" immediately
@@ -1083,7 +1151,7 @@ tool available from the first screenshot through every later turn of a test.
 
 Both prompts tell Claude that it is controlling macOS and to use `Command`, not
 `Control`, for standard editing shortcuts. Generic `computer` key actions are validated
-against the keys supported by PyAutoGUI and may contain only one key or one chord;
+against the Swift helper key map on macOS (PyAutoGUI on Windows) and may contain only one key or one chord;
 malformed strings that combine sequential operations are returned to Claude as action
 errors rather than being treated as successful input.
 
@@ -1102,16 +1170,14 @@ For the common clear-or-replace operation, Claude uses one custom call:
 
 `coordinate` is the field centre in Claude's current screenshot. The agent passes it
 through the same screenshot-to-window coordinate conversion used by native Computer Use
-clicks; the executor then adds the selected window's screen offset. The backend performs
-one click, `Command+A`, Backspace, and (unless `value` is empty) types the full value.
+clicks. On macOS the native helper first tries scoped writable Accessibility value replacement, then falls back to a targeted click, `Command+A`, Backspace and Unicode typing. Legacy Windows/debug input adds the screen offset and dispatches through PyAutoGUI.
 An empty string therefore clears the field. `field_label` identifies the intended field
 in logs and provenance checks; the coordinate remains the actual click target.
 
 This keeps the multi-step editing mechanics inside Clariti while still producing one
 tool result for Claude. The existing sensitive-input guard still decides whether the
 provided value came from project/test memory, the goal, explicit fake-data instructions,
-or an operator answer. Focus leases and screenshot-based no-op detection are not part of
-this implementation.
+or an operator answer. The native helper checks the app's keyboard window before typing; screenshot-based no-op detection is not implemented.
 
 ---
 
@@ -1155,10 +1221,10 @@ All SSE endpoints stream `data: { event, ...payload }\n\n` lines. Execution can 
 | `guidance_events` | `asyncio.Event` the loop awaits when agent is stuck |
 | `guidance_text` | Guidance text submitted by user for stuck agent |
 | `pending_user_inputs` | Pending Claude custom-tool calls keyed by tool-use/request ID; holds run/context/test identity, `asyncio.Event`, answer, and cancellation state |
-| `active_execution_ids` | Maps reusable `context_id`/feature ID to the currently active unique `execution_id` |
-| `abort_flags` | Abort metadata keyed by unique `execution_id`; prevents an old run's abort from cancelling a newer run |
+| `execution_engine.previews` | Bounded native-run registry: run identity, window/observation, preview token and lifecycle |
+| `abort_flags` | Existing boolean abort flag keyed by context; native abort handlers validate execution identity first |
 
-Abort and active-run state are cleaned by a `StreamingResponse` background task on normal completion or SSE disconnect. Pause state remains keyed by `context_id` and is cleaned only when the finishing execution is still the active run.
+The managed suite generator clears context abort/pause state and its pending input requests in `finally`, on completion or disconnect. Native same-context restart waits for the previous engine to close. The native wrapper also releases input and closes its transport in cancellation-protected cleanup.
 
 ---
 
@@ -1210,48 +1276,32 @@ This shape is the contract between backend (SSE `step` events + DB writes) and f
 
 ## Coordinate Math (Claude CU — Critical)
 
-Claude CU uses **actual pixel coordinates in the screenshot space declared by its Computer Use tool**. The screenshot sent to Claude is kept near Retina resolution for visual accuracy, so returned coordinates are scaled to the logical window size before being converted to global macOS coordinates.
-
-### Current screenshot-to-click flow
-
-1. `get_window_by_title()` provides the target window's logical macOS bounds: `left`, `top`, `width`, and `height`.
-2. `capture_window()` in `backend/windows.py` passes those bounds to `mss.grab()`. On a Retina display, the resulting PNG is normally 2× the logical dimensions in each direction.
-3. On `agent.start()`, `calculate_screenshot_dimensions()` chooses the largest API-safe image size while preserving aspect ratio. It follows Anthropic's standard-tier limits: maximum long edge `1568` and maximum `1,150,000` pixels.
-4. The Computer Use tool's `display_width_px` and `display_height_px` are set to those chosen screenshot dimensions. Every screenshot in that agent conversation is resized to this stable size, encoded as PNG/Base64, and sent to Claude.
-5. Claude returns coordinates in the higher-resolution screenshot space. `_call()` preserves each original coordinate as `model_coordinate` and scales it into a logical window-local `coordinate`. The same conversion is applied to click/move/scroll coordinates and drag start/end coordinates.
-6. `execute_claude_action()` adds the window origin to the logical window-local coordinate, then dispatches the resulting global coordinate through `pyautogui`.
-7. After all actions in the turn, the executor waits one second, captures a fresh screenshot, resizes it to the same stable model dimensions, and sends it to `agent.step()` so Claude can observe the result.
+Claude chooses screenshot-pixel coordinates. `ClaudeComputerUseAgent` converts them
+once into logical window-local points using the current model image dimensions.
+`NativeExecutionEngine.capture()` refreshes those dimensions from the latest native
+observation without changing the agent's system prompt or completion tools.
 
 ```python
-# Convert Claude's screenshot-space coordinate to logical window-local pixels:
 local_x = round(model_x * logical_width / sent_image_width)
 local_y = round(model_y * logical_height / sent_image_height)
-
-# Convert logical window-local coordinates to global macOS coordinates:
-global_x = window_left + local_x
-global_y = window_top  + local_y
 ```
 
-Example from the Android Emulator:
+On macOS the engine sends these local points, expected window ID and observation
+bounds to Swift. The helper stamps window-local metadata and sends the event directly
+to the selected PID. It does not move the physical pointer or activate a foreground
+app. It rejects changed window identity or geometry before dispatch. Screenshots use
+ScreenCaptureKit with a maximum 1280-pixel long edge. Stage Manager can still expose
+transformed/offscreen emulator surfaces; this is a known unresolved limitation.
 
-```text
-Logical window:  left=1122, top=98, width=353, height=813
-Raw Retina PNG:  706 × 1626
-Sent to Claude:  680 × 1568
-Example Claude coordinate: model [480, 1450]
-Converted coordinate:      local [249, 752]
-Dispatched click:
-  global_x = 1122 + 249 = 1371
-  global_y =   98 + 752 = 850
-```
-
-Execution evidence logs include the model-space, logical window-local, and final global coordinates so visual-grounding failures can be distinguished from scaling or dispatch failures.
+Windows and unused legacy debug endpoints continue using `backend/windows.py` / MSS
+capture and global-coordinate PyAutoGUI dispatch. That implementation must not be
+mistaken for the production macOS engine.
 
 ---
 
 ## Click Dispatch
 
-`execute_claude_action()` currently calls `human_click(gx, gy)` with its default `simple=True`, which dispatches an instant `pyautogui.click(x, y)`. The alternate human-like pattern remains available by calling `human_click(..., simple=False)`:
+The legacy Windows/debug `execute_claude_action()` calls `human_click(gx, gy)` with its default `simple=True`, which dispatches an instant `pyautogui.click(x, y)`. The alternate human-like pattern remains available by calling `human_click(..., simple=False)`:
 
 ```python
 pyautogui.moveTo(x, y, duration=0.2)
@@ -1801,19 +1851,22 @@ agent visually understanding the product.
 
 #### Execution modes
 
-Clariti can eventually expose three explicit modes:
+The remote-workspace exploration below is future work, not the implementation of the current native engine. Native macOS execution now handles local background control as described at the top of this document. Possible execution modes are:
 
-1. **Current Screen** — existing local `mss` + `pyautogui` compatibility mode. The target
+1. **Native macOS** — current process-directed background capture/input engine.
+2. **Current Screen** — legacy local `mss` + `pyautogui` compatibility mode. The target
    must stay visible and the run should detect interference and pause safely.
-2. **Private Local Workspace** — a local VM with its own framebuffer and virtual input.
+3. **Private Local Workspace** — a local VM with its own framebuffer and virtual input.
    The user can continue working, but the run stops if the host sleeps.
-3. **Remote Workspace** — a dedicated remote machine. Supports unattended and
+4. **Remote Workspace** — a dedicated remote machine. Supports unattended and
    closed-laptop execution and is the intended long-term default.
 
-All three modes should implement the same small `VisualComputer` interface so the Claude
+Future modes should implement the same small `VisualComputer` interface so the Claude
 agent remains platform-agnostic.
 
-#### Suggested delivery sequence
+#### Historical remote-worker delivery proposal
+
+Local native execution has since been implemented through `NativeExecutionEngine`; the proposed VM/remote-worker adapters below remain future work.
 
 1. **Protect the existing mode.** Resolve the selected window by stable window ID before
    each turn, refresh its bounds, and verify that it is safe to act. Pause instead of
