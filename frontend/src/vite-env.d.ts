@@ -13,6 +13,10 @@ interface Window {
   electronAPI: {
     getBackendUrl: () => Promise<string>;
     platform: string;
+    getComputerUseBridge: () => Promise<import('./types/computer-use').NativeBridge>;
+    computerUseCall: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+    showComputerUsePreview: (connection: import('./types/computer-use').PreviewConnection) => Promise<void>;
+    hideComputerUsePreview: () => Promise<void>;
     requestUserAttention: () => Promise<void>;
     getRecordingBridge: () => Promise<import('./types/recordings').RecordingBridge>;
     listRecordings: (query: { ownerId: string; runId?: string }) => Promise<import('./types/recordings').LocalRecording[]>;

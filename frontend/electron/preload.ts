@@ -3,6 +3,10 @@ import { contextBridge, ipcRenderer } from 'electron';
 contextBridge.exposeInMainWorld('electronAPI', {
   getBackendUrl: () => ipcRenderer.invoke('get-backend-url'),
   platform: process.platform,
+  getComputerUseBridge: () => ipcRenderer.invoke('computer-use-bridge'),
+  computerUseCall: (method: string, params: Record<string, unknown> = {}) => ipcRenderer.invoke('computer-use-call', method, params),
+  showComputerUsePreview: (connection: import('../src/types/computer-use').PreviewConnection) => ipcRenderer.invoke('computer-use-preview-show', connection),
+  hideComputerUsePreview: () => ipcRenderer.invoke('computer-use-preview-hide'),
   requestUserAttention: () => ipcRenderer.invoke('request-user-attention'),
   getRecordingBridge: () => ipcRenderer.invoke('recording-bridge'),
   listRecordings: (query: { ownerId: string; runId?: string }) => ipcRenderer.invoke('recordings-list', query),

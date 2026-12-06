@@ -4,14 +4,17 @@
   "description": "Clariti - Visual QA Agent Desktop App",
   "main": "dist-electron/main.js",
   "scripts": {
-    "dev": "vite",
+    "build:native": "node scripts/build-native.mjs",
+    "test:computer-use": "esbuild electron/native-rpc.test.ts --bundle --platform=node --format=cjs --outfile=dist-electron/tests/native-rpc.test.cjs && node --test dist-electron/tests/native-rpc.test.cjs",
+    "test:computer-use:ui": "esbuild electron/computer-use.smoke.ts --bundle --platform=node --format=cjs --external:electron --external:node-mac-permissions --outfile=dist-electron/computer-use.smoke.cjs && electron dist-electron/computer-use.smoke.cjs",
+    "dev": "npm run build:native && vite",
     "build:backend": "cd ../backend && .venv/bin/pyinstaller --clean --noconfirm clariti-backend.spec",
-    "build": "npm run build:backend && tsc && vite build && electron-builder",
+    "build": "npm run build:native && npm run build:backend && tsc && vite build && electron-builder",
     "preview": "vite preview",
     "test:recordings": "esbuild electron/webm.test.ts electron/screen-permission.test.ts --bundle --platform=node --format=cjs --external:electron --external:node-mac-permissions --outdir=dist-electron/tests --out-extension:.js=.cjs && node --test dist-electron/tests/*.test.cjs",
     "test:recordings:native": "esbuild electron/recordings-preview.tsx --bundle --jsx=automatic --outfile=dist-electron/recordings-preview.js && esbuild electron/execution-preview.tsx --bundle --jsx=automatic --define:import.meta.env={} --outfile=dist-electron/execution-preview.js && esbuild electron/recordings.smoke.ts --bundle --platform=node --format=cjs --external:electron --external:node-mac-permissions --outfile=dist-electron/recordings.smoke.cjs && electron dist-electron/recordings.smoke.cjs",
-    "electron:dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
-    "electron:build": "npm run build:backend && vite build && electron-builder"
+    "electron:dev": "npm run dev",
+    "electron:build": "npm run build:native && npm run build:backend && vite build && electron-builder"
   },
   "dependencies": {
     "@radix-ui/react-accordion": "^1.2.12",
@@ -70,8 +73,10 @@
       "!dist-electron/recordings.smoke.cjs",
       "!dist-electron/recordings-preview.js",
       "!dist-electron/execution-preview.js",
+      "!dist-electron/computer-use.smoke.cjs",
       "!electron/*.test.ts",
       "!electron/recordings.smoke.ts",
+      "!electron/computer-use.smoke.ts",
       "!electron/recordings-preview.*",
       "!electron/execution-preview.*"
     ],
@@ -79,6 +84,7 @@
       "output": "release"
     },
     "extraResources": [
+      { "from": "native-dist", "to": "native" },
       {
         "from": "../backend/dist/clariti-backend",
         "to": "backend/clariti-backend"

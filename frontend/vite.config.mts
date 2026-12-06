@@ -16,6 +16,7 @@ export default defineConfig({
     TanStackRouterVite(),
     react(),
     electron([
+      { entry: 'electron/computer-use-preview-preload.ts', vite: { build: { outDir: 'dist-electron' } } },
       {
         entry: 'electron/main.ts',
         vite: {

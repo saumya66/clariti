@@ -18,6 +18,7 @@ import { Route as AppIndexRouteImport } from './routes/app/index'
 import { Route as AppSettingsRouteImport } from './routes/app/settings'
 import { Route as AppExecuteRouteImport } from './routes/app/execute'
 import { Route as AppCreateRouteImport } from './routes/app/create'
+import { Route as AppComputerUseRouteImport } from './routes/app/computer-use'
 import { Route as AppProjectsProjectIdRouteImport } from './routes/app/projects/$projectId'
 import { Route as AppProjectsProjectIdIndexRouteImport } from './routes/app/projects/$projectId/index'
 import { Route as AppProjectsProjectIdContextRouteImport } from './routes/app/projects/$projectId/context'
@@ -71,6 +72,11 @@ const AppCreateRoute = AppCreateRouteImport.update({
   path: '/create',
   getParentRoute: () => AppRoute,
 } as any)
+const AppComputerUseRoute = AppComputerUseRouteImport.update({
+  id: '/computer-use',
+  path: '/computer-use',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppProjectsProjectIdRoute = AppProjectsProjectIdRouteImport.update({
   id: '/projects/$projectId',
   path: '/projects/$projectId',
@@ -119,6 +125,7 @@ export interface FileRoutesByFullPath {
   '/create': typeof CreateRoute
   '/execute': typeof ExecuteRoute
   '/login': typeof LoginRoute
+  '/app/computer-use': typeof AppComputerUseRoute
   '/app/create': typeof AppCreateRoute
   '/app/execute': typeof AppExecuteRoute
   '/app/settings': typeof AppSettingsRoute
@@ -136,6 +143,7 @@ export interface FileRoutesByTo {
   '/create': typeof CreateRoute
   '/execute': typeof ExecuteRoute
   '/login': typeof LoginRoute
+  '/app/computer-use': typeof AppComputerUseRoute
   '/app/create': typeof AppCreateRoute
   '/app/execute': typeof AppExecuteRoute
   '/app/settings': typeof AppSettingsRoute
@@ -153,6 +161,7 @@ export interface FileRoutesById {
   '/create': typeof CreateRoute
   '/execute': typeof ExecuteRoute
   '/login': typeof LoginRoute
+  '/app/computer-use': typeof AppComputerUseRoute
   '/app/create': typeof AppCreateRoute
   '/app/execute': typeof AppExecuteRoute
   '/app/settings': typeof AppSettingsRoute
@@ -173,6 +182,7 @@ export interface FileRouteTypes {
     | '/create'
     | '/execute'
     | '/login'
+    | '/app/computer-use'
     | '/app/create'
     | '/app/execute'
     | '/app/settings'
@@ -190,6 +200,7 @@ export interface FileRouteTypes {
     | '/create'
     | '/execute'
     | '/login'
+    | '/app/computer-use'
     | '/app/create'
     | '/app/execute'
     | '/app/settings'
@@ -206,6 +217,7 @@ export interface FileRouteTypes {
     | '/create'
     | '/execute'
     | '/login'
+    | '/app/computer-use'
     | '/app/create'
     | '/app/execute'
     | '/app/settings'
@@ -290,6 +302,13 @@ declare module '@tanstack/react-router' {
       path: '/create'
       fullPath: '/app/create'
       preLoaderRoute: typeof AppCreateRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/computer-use': {
+      id: '/app/computer-use'
+      path: '/computer-use'
+      fullPath: '/app/computer-use'
+      preLoaderRoute: typeof AppComputerUseRouteImport
       parentRoute: typeof AppRoute
     }
     '/app/projects/$projectId': {
@@ -381,6 +400,7 @@ const AppProjectsProjectIdRouteWithChildren =
   AppProjectsProjectIdRoute._addFileChildren(AppProjectsProjectIdRouteChildren)
 
 interface AppRouteChildren {
+  AppComputerUseRoute: typeof AppComputerUseRoute
   AppCreateRoute: typeof AppCreateRoute
   AppExecuteRoute: typeof AppExecuteRoute
   AppSettingsRoute: typeof AppSettingsRoute
@@ -389,6 +409,7 @@ interface AppRouteChildren {
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppComputerUseRoute: AppComputerUseRoute,
   AppCreateRoute: AppCreateRoute,
   AppExecuteRoute: AppExecuteRoute,
   AppSettingsRoute: AppSettingsRoute,

@@ -52,6 +52,7 @@ from agents.claude_computer_use_agent import (
 )
 from agents.orchestrator_agent import ActionType as OrchestratorActionType
 from agents.vision_agent import calculate_screen_coordinates
+from computer_use.router import router as computer_use_router, manager as computer_use_manager
 from agents.planner_agent import ActionType as PlanActionType
 from execution_learning import (
     build_suite_learning_log,
@@ -234,7 +235,7 @@ async def lifespan(app: FastAPI):
     """Application lifespan — request local OS permissions."""
     # Actively request permissions on startup so macOS shows the native dialogs
     # immediately rather than waiting for the first real API usage.
-    perms = request_permissions("all")
+    perms = request_permissions("all") if os.getenv("CLARITI_SKIP_STARTUP_PERMISSIONS") != "1" else check_permissions()
     if not perms.get("screen_recording"):
         print("⚠ Warning: Screen Recording permission not granted")
         print("  Go to System Preferences > Privacy & Security > Screen Recording")
@@ -245,6 +246,7 @@ async def lifespan(app: FastAPI):
     yield
     
     # Shutdown
+    await computer_use_manager.close()
     print("Clariti server shutting down...")
 
 
@@ -264,6 +266,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(computer_use_router)
 
 # Global store for guidance (context_id:test_id -> list of guidance strings)
 guidance_store: dict[str, list[str]] = {}

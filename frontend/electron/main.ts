@@ -5,6 +5,7 @@ import net from 'net';
 import { spawn, ChildProcess } from 'child_process';
 import { initializeRecordings } from './recordings';
 import { requestScreenRecordingPermission } from './screen-permission';
+import { initializeComputerUse } from './computer-use';
 
 // ─── State ────────────────────────────────────────────────────────────────────
 
@@ -13,9 +14,12 @@ let backendProcess: ChildProcess | null = null;
 let backendPort = 8000;           // resolved at startup (may change if 8000 is busy)
 let restartCount = 0;
 let appIsQuitting = false;
+let computerUse: { close(): void } | null = null;
 const MAX_RESTARTS = 3;
 
 const isDev = !app.isPackaged;
+// Keep Chromium's profile locks and development storage away from the installed app.
+if (isDev) app.setPath('userData', process.env.CLARITI_DEV_DATA_DIR || app.getPath('userData') + '-dev');
 
 // ─── Free-port finder ────────────────────────────────────────────────────────
 
@@ -43,7 +47,8 @@ function findFreePort(preferred: number): Promise<number> {
 // Polling a port is unreliable because a stale instance from a previous session
 // can answer the health-check before the new backend even starts.
 
-function startBackend(timeoutMs = 30_000): Promise<void> {
+// A fresh PyInstaller launch can spend ~40s loading extracted native libraries.
+function startBackend(timeoutMs = 90_000): Promise<void> {
   return new Promise((resolve, reject) => {
     const backendBin = path.join(process.resourcesPath, 'backend', 'clariti-backend');
 
@@ -68,7 +73,7 @@ function startBackend(timeoutMs = 30_000): Promise<void> {
     const timer = setTimeout(() => {
       if (!resolved) {
         resolved = true;
-        reject(new Error('Backend startup timed out after 30s'));
+        reject(new Error(`Backend startup timed out after ${Math.round(timeoutMs / 1000)}s`));
       }
     }, timeoutMs);
 
@@ -132,10 +137,21 @@ function createWindow() {
     },
   });
 
+  // Keep privileged preload APIs on the local app document, including after navigation.
+  mainWindow.webContents.on('will-navigate', (event, destination) => {
+    const current = new URL(mainWindow!.webContents.getURL());
+    const next = new URL(destination);
+    const allowed = isDev ? next.origin === current.origin : next.protocol === 'file:' && next.pathname === current.pathname;
+    if (!allowed) event.preventDefault();
+  });
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+
   if (isDev) {
     mainWindow.webContents.once('did-finish-load', () => { requestScreenRecordingPermission(); });
-    mainWindow.loadURL('http://localhost:5173');
-    mainWindow.webContents.openDevTools();
+    const rendererURL = new URL(process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173');
+    if (process.env.CLARITI_DEV_PATH?.startsWith('/app/')) rendererURL.pathname = process.env.CLARITI_DEV_PATH;
+    mainWindow.loadURL(rendererURL.toString());
+    if (process.env.CLARITI_OPEN_DEVTOOLS === '1') mainWindow.webContents.openDevTools();
   } else {
     // Show loading screen immediately while backend warms up
     mainWindow.loadFile(path.join(__dirname, '../dist/loading.html'));
@@ -155,6 +171,7 @@ function navigateToApp() {
 // ─── App lifecycle ────────────────────────────────────────────────────────────
 
 app.whenReady().then(async () => {
+  computerUse = await initializeComputerUse(id => mainWindow?.webContents.id === id);
   try {
     await initializeRecordings(id => mainWindow?.webContents.id === id);
   } catch (error) {
@@ -199,6 +216,7 @@ app.on('activate', () => {
 
 app.on('before-quit', () => {
   appIsQuitting = true;
+  computerUse?.close();
   if (backendProcess) {
     backendProcess.kill();
     backendProcess = null;

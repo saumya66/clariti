@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Folder, PanelLeft, Settings } from 'lucide-react';
+import { Folder, PanelLeft, Settings, Monitor } from 'lucide-react';
 import { Link, useRouterState } from '@tanstack/react-router';
 import {
   Sidebar,
@@ -21,6 +21,7 @@ import { useOnboardingStore } from '@/store/onboardingStore';
 import { publicAssetUrl } from '@/lib/assets';
 
 const menuItems = [
+  { title: 'Computer Use', section: 'computer-use' as const, icon: Monitor, to: '/app/computer-use', requireAuth: false },
   { title: 'Projects', section: 'projects' as const, icon: Folder, to: '/app', requireAuth: true },
 ];
 

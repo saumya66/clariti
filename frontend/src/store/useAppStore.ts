@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-export type AppSection = 'projects' | 'create' | 'execute';
+export type AppSection = 'projects' | 'create' | 'execute' | 'computer-use';
 
 interface AppState {
   activeSection: AppSection;

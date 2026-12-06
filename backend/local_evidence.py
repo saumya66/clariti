@@ -46,6 +46,26 @@ class LocalEvidence:
             await asyncio.sleep(5)
             await self.call("heartbeat", {"id": self.active})
 
+    async def start(self, *, run_id, test_id, title="", window_id=None):
+        """Start a recording segment for a suite or a standalone session."""
+        await self.stop(partial=True)
+        self.run_id = run_id
+        if window_id is not None:
+            self.window_id = window_id
+        result = await self.call("start", {
+            "ownerId": self.owner_id, "featureId": self.feature_id,
+            "runId": run_id, "testId": test_id, "title": title,
+            "windowId": self.window_id,
+        })
+        if result and result.get("status") == "recording":
+            self.active = result["id"]
+            self.heartbeat = asyncio.create_task(self._keep_alive())
+        return result
+
+    async def mark(self, step_number, timestamp=None):
+        if self.active:
+            await self.call("mark", {"id": self.active, "stepNumber": step_number, "timestamp": timestamp})
+
     async def stop(self, *, partial=False):
         recording_id, self.active = self.active, None
         if self.heartbeat:
@@ -68,21 +88,10 @@ class LocalEvidence:
                 if kind == "suite_start":
                     self.run_id = event["run_id"]
                 elif kind == "test_start":
-                    await self.stop(partial=True)
-                    result = await self.call("start", {
-                        "ownerId": self.owner_id, "featureId": self.feature_id,
-                        "runId": self.run_id, "testId": event["test_id"],
-                        "title": event.get("title", ""),
-                        "windowId": self.window_id,
-                    })
-                    if result and result.get("status") == "recording":
-                        self.active = result["id"]
-                        self.heartbeat = asyncio.create_task(self._keep_alive())
+                    await self.start(run_id=self.run_id, test_id=event["test_id"], title=event.get("title", ""))
                 elif kind == "step" and self.active:
                     # Save only timing and step number locally, never model thoughts/input.
-                    await self.call("mark", {"id": self.active,
-                        "stepNumber": event.get("step_number"),
-                        "timestamp": event.get("timestamp")})
+                    await self.mark(event.get("step_number"), event.get("timestamp"))
                 elif kind == "test_complete" and self.active:
                     if not event.get("opportunistic"):
                         await self.stop()
