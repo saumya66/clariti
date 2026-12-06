@@ -4,12 +4,15 @@ import { Coins, Loader2 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Separator } from '@/components/ui/separator';
 import { getAICredit, type AICredit } from '@/api/client';
+import { useAuthStore } from '@/store/authStore';
+import { LocalRecordingsLibrary } from '@/components/LocalRecordingsLibrary';
 
 export const Route = createFileRoute('/app/settings')({ component: SettingsPage });
 
 const asDollars = (microusd: number) => `$${(microusd / 1_000_000).toFixed(2)}`;
 
 function SettingsPage() {
+  const ownerId = useAuthStore(state => state.user?.id || 'local');
   const [credit, setCredit] = useState<AICredit | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,6 +63,7 @@ function SettingsPage() {
             )}
           </CardContent>
         </Card>
+        <LocalRecordingsLibrary ownerId={ownerId} />
       </div>
     </div>
   );

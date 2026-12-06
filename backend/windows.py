@@ -397,7 +397,7 @@ def _list_windows_windows() -> list[WindowInfo]:
             continue
         
         window_info = WindowInfo(
-            id=str(idx),
+            id=str(window._hWnd),
             title=window.title,
             bounds=WindowBounds(
                 left=window.left,

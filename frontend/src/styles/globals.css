@@ -145,6 +145,19 @@ a[href],
 }
 
 /* Sidebar offset when app header is present (e.g. on /app) */
+@keyframes recording-blink {
+  0%, 40%, 100% { opacity: 1; }
+  55%, 85% { opacity: 0.2; }
+}
+
+.recording-indicator {
+  animation: recording-blink 1.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .recording-indicator { animation: none; }
+}
+
 [data-app-header] [data-sidebar-rail] {
   top: 3rem;
   height: calc(100vh - 3rem);

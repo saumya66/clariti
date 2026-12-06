@@ -14,6 +14,10 @@ interface Window {
     getBackendUrl: () => Promise<string>;
     platform: string;
     requestUserAttention: () => Promise<void>;
+    getRecordingBridge: () => Promise<import('./types/recordings').RecordingBridge>;
+    listRecordings: (query: { ownerId: string; runId?: string }) => Promise<import('./types/recordings').LocalRecording[]>;
+    deleteRecording: (query: { ownerId: string; id: string }) => Promise<void>;
+    exportRecording: (query: { ownerId: string; id: string }) => Promise<void>;
     checkPermissions: () => Promise<{ screen_recording: boolean; accessibility: boolean }>;
     requestScreenRecording: () => Promise<boolean>;
     requestAccessibility: () => Promise<boolean>;

@@ -25,6 +25,10 @@ export default defineConfig({
         },
       },
       {
+        entry: 'electron/recording-preload.ts',
+        vite: { build: { outDir: 'dist-electron' } },
+      },
+      {
         entry: 'electron/preload.ts',
         onstart(options) {
           options.reload();

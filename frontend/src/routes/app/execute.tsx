@@ -29,6 +29,7 @@ import { useAuthStore } from '@/store/authStore';
 import { useFeatureTestCases, useTestRunDetail } from '@/hooks/useProjectsQueries';
 import { useTestSuiteExecutionStore, type TestRunStatus, type ActivityEntry } from '@/store/testSuiteExecutionStore';
 import { cn } from '@/lib/utils';
+import { LocalEvidencePanel, type EvidencePlayerHandle } from '@/components/LocalEvidencePanel';
 import {
   Tooltip,
   TooltipContent,
@@ -294,9 +295,12 @@ function ExecutePage() {
   const [thinkingExpanded, setThinkingExpanded] = React.useState(true);
   // null = follow live (currentTestId); string = user has pinned a specific test to view
   const [selectedTestId, setSelectedTestId] = React.useState<string | null>(null);
+  const evidencePlayer = React.useRef<EvidencePlayerHandle>(null);
+  const [evidencePlayable, setEvidencePlayable] = React.useState(false);
 
   const {
     status,
+    evidenceRunId,
     tests,
     currentTestId,
     activityLog,
@@ -728,7 +732,7 @@ function ExecutePage() {
       </aside>
 
       {/* ── Right panel: current test + live log ── */}
-      <main className="flex flex-1 flex-col overflow-hidden rounded-2xl bg-[#fafafd]">
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl bg-[#fafafd]">
 
         {/* "Back to live" banner when user is browsing history during an active run */}
         {isViewingHistory && (
@@ -748,7 +752,7 @@ function ExecutePage() {
         )}
 
         {/* Scrollable content area */}
-        <div className="flex-1 overflow-y-auto flex flex-col">
+        <div className="min-h-0 flex-1 overflow-y-auto" data-testid="execution-content">
 
           {/* Test header */}
           {displayedTest ? (
@@ -861,8 +865,14 @@ function ExecutePage() {
             </div>
           )}
 
+          <LocalEvidencePanel ref={evidencePlayer}
+            key={`${user?.id || 'local'}:${isReplayMode ? runId : evidenceRunId}:${displayedTestId}`}
+            ownerId={user?.id || 'local'} runId={isReplayMode ? runId : evidenceRunId}
+            testId={displayedTestId} sourceTestId={displayedTest?.verified_during_test_id}
+            running={displayedTest?.status === 'running'} onPlayableChange={setEvidencePlayable} />
+
           {/* Activity log */}
-          <div className="flex min-h-0 flex-1 flex-col px-2 py-5">
+          <div className="px-2 py-5" data-testid="activity-log-section">
             <div className="flex flex-col overflow-hidden rounded-2xl border border-[#ececf1] bg-white shadow-[0_2px_8px_rgba(15,15,25,0.05)]" style={{ minHeight: 260 }}>
               {/* Log header */}
               <div className="flex shrink-0 items-center justify-between border-b border-[#ececf1] px-5 py-3">
@@ -900,7 +910,7 @@ function ExecutePage() {
               </div>
 
               {/* Log entries */}
-              <div className="overflow-y-auto px-5 py-3">
+              <div className="px-5 py-3" data-testid="activity-log-entries">
                 {displayedLog.length === 0 && isRunning && !isViewingHistory && (
                   <div className="flex items-center gap-2 text-xs text-muted-foreground py-4">
                     <Loader2 className="size-3 animate-spin" />
@@ -929,6 +939,11 @@ function ExecutePage() {
                           </span>
                         )}
                       </div>
+                      {evidencePlayable && entry.step_number !== undefined && (
+                        <button className="shrink-0 text-[10px] text-primary hover:underline"
+                          onClick={() => evidencePlayer.current?.seekStep(entry.step_number!)}
+                          aria-label={`Watch step ${entry.step_number} in recording`}>Watch</button>
+                      )}
                       {/* Step number + timestamp on hover */}
                       <span className="font-mono text-[9px] text-muted-foreground/40 shrink-0 mt-0.5 opacity-0 group-hover:opacity-100 transition-opacity tabular-nums select-none">
                         step {i + 1}

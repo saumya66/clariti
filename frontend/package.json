@@ -1,6 +1,6 @@
 {
   "name": "clariti-desktop",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "Clariti - Visual QA Agent Desktop App",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -8,6 +8,8 @@
     "build:backend": "cd ../backend && .venv/bin/pyinstaller --clean --noconfirm clariti-backend.spec",
     "build": "npm run build:backend && tsc && vite build && electron-builder",
     "preview": "vite preview",
+    "test:recordings": "esbuild electron/webm.test.ts electron/screen-permission.test.ts --bundle --platform=node --format=cjs --external:electron --external:node-mac-permissions --outdir=dist-electron/tests --out-extension:.js=.cjs && node --test dist-electron/tests/*.test.cjs",
+    "test:recordings:native": "esbuild electron/recordings-preview.tsx --bundle --jsx=automatic --outfile=dist-electron/recordings-preview.js && esbuild electron/execution-preview.tsx --bundle --jsx=automatic --define:import.meta.env={} --outfile=dist-electron/execution-preview.js && esbuild electron/recordings.smoke.ts --bundle --platform=node --format=cjs --external:electron --external:node-mac-permissions --outfile=dist-electron/recordings.smoke.cjs && electron dist-electron/recordings.smoke.cjs",
     "electron:dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
     "electron:build": "npm run build:backend && vite build && electron-builder"
   },
@@ -60,6 +62,19 @@
   "build": {
     "appId": "com.clariti.desktop",
     "productName": "Clariti",
+    "files": [
+      "**/*",
+      "!release/**/*",
+      "!dist-electron/*.test.cjs",
+      "!dist-electron/tests/**/*",
+      "!dist-electron/recordings.smoke.cjs",
+      "!dist-electron/recordings-preview.js",
+      "!dist-electron/execution-preview.js",
+      "!electron/*.test.ts",
+      "!electron/recordings.smoke.ts",
+      "!electron/recordings-preview.*",
+      "!electron/execution-preview.*"
+    ],
     "directories": {
       "output": "release"
     },

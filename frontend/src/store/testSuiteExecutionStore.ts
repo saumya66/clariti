@@ -89,6 +89,7 @@ function verifiedDuringTestId(conclusion?: string | null): string | undefined {
 }
 
 interface TestSuiteExecutionState {
+  evidenceRunId: string | null;
   status: SuiteRunStatus;
   featureId: string | null;
   featureName: string | null;
@@ -144,6 +145,7 @@ let _abortController: AbortController | null = null;
 let _executionId: string | null = null;
 
 export const useTestSuiteExecutionStore = create<TestSuiteExecutionState>((set, get) => ({
+  evidenceRunId: null,
   status: 'idle',
   featureId: null,
   featureName: null,
@@ -190,6 +192,7 @@ export const useTestSuiteExecutionStore = create<TestSuiteExecutionState>((set, 
 
     set({
       status: 'running',
+      evidenceRunId: null,
       featureId,
       featureName,
       windowTitle,
@@ -216,6 +219,8 @@ export const useTestSuiteExecutionStore = create<TestSuiteExecutionState>((set, 
     });
 
     try {
+      // Only sent to the local execution backend; never part of a cloud payload.
+      const recordingBridge = await window.electronAPI?.getRecordingBridge?.().catch(() => undefined);
       await executeTestsStream(
         featureId,
         {
@@ -225,9 +230,10 @@ export const useTestSuiteExecutionStore = create<TestSuiteExecutionState>((set, 
           cloud_feature_id: featureId,
           cloud_user_id: userId,
           cloud_token: token,
+          recording_bridge: recordingBridge,
         },
         {
-          onSuiteStart: () => {},
+          onSuiteStart: (data) => { set({ evidenceRunId: data.run_id }); },
 
           onTestStart: (data: TestStartEvent) => {
             set((state) => ({
@@ -605,6 +611,7 @@ export const useTestSuiteExecutionStore = create<TestSuiteExecutionState>((set, 
 
   reset: () =>
     set({
+      evidenceRunId: null,
       status: 'idle',
       featureId: null,
       featureName: null,

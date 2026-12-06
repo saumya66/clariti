@@ -3,6 +3,8 @@ import path from 'path';
 import fs from 'fs';
 import net from 'net';
 import { spawn, ChildProcess } from 'child_process';
+import { initializeRecordings } from './recordings';
+import { requestScreenRecordingPermission } from './screen-permission';
 
 // ─── State ────────────────────────────────────────────────────────────────────
 
@@ -131,6 +133,7 @@ function createWindow() {
   });
 
   if (isDev) {
+    mainWindow.webContents.once('did-finish-load', () => { requestScreenRecordingPermission(); });
     mainWindow.loadURL('http://localhost:5173');
     mainWindow.webContents.openDevTools();
   } else {
@@ -145,12 +148,18 @@ function createWindow() {
 
 function navigateToApp() {
   if (!mainWindow) return;
+  mainWindow.webContents.once('did-finish-load', () => { requestScreenRecordingPermission(); });
   mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
 }
 
 // ─── App lifecycle ────────────────────────────────────────────────────────────
 
 app.whenReady().then(async () => {
+  try {
+    await initializeRecordings(id => mainWindow?.webContents.id === id);
+  } catch (error) {
+    console.error('[recording] Local recording is unavailable:', error);
+  }
   if (!isDev) {
     // 1. Find a free port (falls back from 8000 if busy)
     backendPort = await findFreePort(8000);
@@ -216,6 +225,7 @@ ipcMain.handle('request-user-attention', () => {
 // These check Clariti.app's TCC status directly — accurate and instant,
 // no dependency on the backend process being alive or restarted.
 ipcMain.handle('check-permissions', () => {
+  if (process.platform !== 'darwin') return { screen_recording: true, accessibility: true };
   const screen = systemPreferences.getMediaAccessStatus('screen');
   const accessibility = systemPreferences.isTrustedAccessibilityClient(false);
   return {
@@ -230,13 +240,5 @@ ipcMain.handle('request-accessibility', () => {
   );
 });
 
-// Opens System Preferences → Screen Recording so the user can grant access.
-// The backend binary (clariti-backend) registers itself with TCC via
-// CGRequestScreenCaptureAccess() when the /permissions endpoint is called,
-// so it already appears in the list by the time the user opens Settings here.
-ipcMain.handle('request-screen-recording', () => {
-  shell.openExternal(
-    'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
-  );
-  return systemPreferences.getMediaAccessStatus('screen') === 'granted';
-});
+// Register/request access from the actual recording process, not just open Settings.
+ipcMain.handle('request-screen-recording', () => requestScreenRecordingPermission(true));

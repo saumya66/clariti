@@ -59,6 +59,7 @@ from execution_learning import (
     should_run_context_learning,
 )
 from execution_inputs import build_execution_goal
+from local_evidence import LocalEvidence, RecordingBridgeConfig
 from vision import (
     calculate_click_coordinates,
     detect_element,
@@ -2821,6 +2822,7 @@ class ExecuteTestsRequest(BaseModel):
     cloud_feature_id: str | None = None
     cloud_user_id: str | None = None
     cloud_token: str | None = None
+    recording_bridge: RecordingBridgeConfig | None = None
 
 
 @app.post("/feature/{context_id}/execute")
@@ -2928,7 +2930,6 @@ async def execute_tests_stream(context_id: str, request: ExecuteTestsRequest):
         print(f"[EXECUTE] Total tests: {len(test_cases)}")
         
         suite_start_event = {'event': 'suite_start', 'context_id': context_id, 'window': request.window_title, 'total_tests': len(test_cases)}
-        yield f"data: {json.dumps(suite_start_event)}\n\n"
         
         # Cloud: create run when logged in (test cases already in cloud)
         cloud_run_id = None
@@ -2949,6 +2950,10 @@ async def execute_tests_stream(context_id: str, request: ExecuteTestsRequest):
             except Exception as e:
                 print(f"[EXECUTE] Cloud run create failed: {e}")
         
+        # The local index uses the same run ID as history, without uploading evidence.
+        import uuid
+        suite_start_event["run_id"] = cloud_run_id or request.execution_id or str(uuid.uuid4())
+        yield f"data: {json.dumps(suite_start_event)}\n\n"
         suite_results = {"passed": 0, "failed": 0, "skipped": 0, "test_results": []}
         suite_learning_logs: list[dict] = []
         resolved_test_ids: set[str] = set()
@@ -3918,8 +3923,10 @@ async def execute_tests_stream(context_id: str, request: ExecuteTestsRequest):
         yield f"data: {json.dumps(suite_complete_event)}\n\n"
         print(f"[EXECUTE] ===== Execution Finished =====")
     
+    evidence = LocalEvidence(request.recording_bridge,
+        owner_id=request.cloud_user_id, feature_id=context_id, window_id=window.id)
     return StreamingResponse(
-        execute_test_suite(),
+        evidence.wrap(execute_test_suite()),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

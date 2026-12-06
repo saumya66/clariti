@@ -3,6 +3,7 @@ import { createRootRoute, Link, Outlet, useRouterState } from '@tanstack/react-r
 import { Play, FlaskConical } from 'lucide-react';
 import { StatusBar } from '../components/StatusBar';
 import { useBackendStatus } from '../hooks';
+import { ScreenRecordingNotice } from '../components/ScreenRecordingNotice';
 
 function RootLayout() {
   const { isConnected } = useBackendStatus();
@@ -18,6 +19,7 @@ function RootLayout() {
       {isLoginRoute ? (
         <>
           <header className="drag-region h-6 shrink-0 bg-white" aria-hidden="true" />
+          <ScreenRecordingNotice />
           <main className="flex min-h-0 flex-1 overflow-hidden">
             <Outlet />
           </main>
@@ -60,6 +62,7 @@ function RootLayout() {
         </header>
       )}
 
+      {!isAppRoute && <ScreenRecordingNotice />}
       {/* Main Content - sidebar + content render below header */}
       <main className="flex-1 flex overflow-hidden">
         <Outlet />

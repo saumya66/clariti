@@ -71,11 +71,8 @@ export interface PermissionsStatus {
 }
 
 export async function getPermissions(): Promise<PermissionsStatus> {
-  // Both permissions are checked from the BACKEND process (clariti-backend).
-  // clariti-backend is the process that actually calls CGWindowListCopyWindowInfo
-  // (Screen Recording) and CGEventPost/clicks (Accessibility), so its TCC status
-  // is the ground truth.  Using Electron IPC would check Clariti.app's TCC entries
-  // instead, which registers the wrong process in System Preferences.
+  // These statuses apply to backend screenshots and input automation. Electron
+  // separately checks/requests its own Screen Recording access for saved videos.
   try {
     const res = await apiClient.get<PermissionsStatus>('/permissions');
     return {
@@ -719,6 +716,7 @@ export interface ExecuteTestsRequest {
   cloud_feature_id?: string;
   cloud_user_id?: string;
   cloud_token?: string;
+  recording_bridge?: import('../types/recordings').RecordingBridge;
 }
 
 export interface TestSuiteStartEvent {
@@ -727,6 +725,7 @@ export interface TestSuiteStartEvent {
   execution_id: string;
   window: string;
   total_tests: number;
+  run_id: string;
 }
 
 export interface TestStartEvent {
