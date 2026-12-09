@@ -68,6 +68,7 @@ app.whenReady().then(async () => {
     assert.match(await ui.webContents.executeJavaScript('document.body.innerText'), /Mocked inference completed/);
     const preview = BrowserWindow.getAllWindows().find(w => w.id !== ui!.id);
     assert(preview, 'floating preview exists'); assert.equal(preview.isFocusable(), false); assert.equal(preview.isFocused(), false);
+    if (process.platform === 'darwin') assert.equal(preview.isVisibleOnAllWorkspaces(), true);
     assert.match(await preview.webContents.executeJavaScript('document.body.innerText'), /Mocked task completed/);
     // Portrait app captures must fit without pushing Pause/Stop outside the window.
     frame.width = 400; frame.height = 900;

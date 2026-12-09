@@ -143,6 +143,9 @@ export interface ExecutionRequest {
 
 // Fetch available windows
 export async function getWindows(): Promise<WindowInfo[]> {
+  if (window.electronAPI?.platform === 'darwin') {
+    return await window.electronAPI.computerUseCall('windows') as WindowInfo[];
+  }
   const response = await apiClient.get<WindowInfo[]>('/windows');
   return response.data;
 }

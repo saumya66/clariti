@@ -5,18 +5,19 @@ alwaysApply: false
 
 # Moonshot — Architecture & Flows Reference
 
-**Last reconciled: December 7, 2026.** Desktop version: **1.1.0**. Local recording,
+**Last reconciled: December 9, 2026.** Desktop version: **1.1.3**. Local recording,
 permission, and execution-layout changes are implemented and verified below. The
 hosted-AI memory failure is diagnosed; infrastructure remediation remains open.
 Detailed evidence: `docs/local-test-recordings.md`,
 `docs/myntra-logged-out-502-investigation.md`,
-`docs/quickmart-swiping-investigation.md`, and `docs/saucedemo-pilot-observations.md`.
+`docs/quickmart-swiping-investigation.md`, `docs/saucedemo-pilot-observations.md`,
+and `docs/lumio-native-execution-investigation.md`.
 
 **Moonshot** is an AI-powered QA automation platform. It lets users create test suites from app screenshots/text context, generate test cases with AI, and execute them autonomously on real running apps using an AI vision agent.
 
 ---
 
-## Native macOS execution — version 1.1.0
+## Native macOS execution — version 1.1.3
 
 POC checkpoint: branch `codex/background-computer-use-poc`, commit `a7bc148` (pushed).
 Production migration: branch `codex/native-execution-engine`, based on that checkpoint.
@@ -56,12 +57,27 @@ Existing feature/test workflow + ClaudeComputerUseAgent + original prompts
   resume and abort handlers. Preview polling is capped to one capture per 500 ms;
   completed runs retain the final frame without ongoing capture. At most 20 closed
   preview records are retained as new runs open.
+- Version 1.1.3 makes the macOS preview a nonactivating panel visible on all
+  workspaces/full-screen Spaces. Electron smoke verifies all-workspace visibility
+  and nonfocusability; physical cross-Space click behavior still needs verification.
+  The normal macOS suite window picker now uses the native all-Space shareable
+  window list, replacing the legacy on-screen-only HTTP listing. Actual Lumio,
+  emulator and other off-Desktop entries were verified in the installed picker.
+- Keys and Unicode text now use the same exact-window private dispatch as mouse
+  events, with focused-window checks and window-bound key cleanup. AX whole-field
+  writes require a text-control role and matching read-back before reporting
+  success. This fixed reproduced Chromium coupon typing: the unchanged Lumio
+  production harness passed in run `6b1994087cc277556b2b7180` (8 actions from the
+  visible coupon section; cloud completion and pass independently verified).
 - Stop cancels native input immediately and late actions are refused. Stream cleanup
   releases input and closes its transport even on disconnect. Pause retains the
   harness's existing turn boundary. Cloud inference already in flight may finish.
 - Recordings retain the existing local-only evidence bridge. A followed window change
   starts a new recording segment for the same test. Hosted inference still receives
-  the screenshots/instructions required by the existing agent.
+  the screenshots/instructions required by the existing agent. Recording discovery
+  still uses Electron desktopCapturer; both December 9 off-Desktop Lumio runs
+  recorded Unavailable although native screenshots/input worked. Native recording
+  capture remains follow-up work; see the Lumio investigation.
 - An accepted event means **input sent**, not an Android touch acknowledgement or a
   passing assertion. Android thumbnail/carousel interactions and Stage Manager capture
   remain unqualified; see `docs/background-computer-use-poc.md`. No universal app,
@@ -73,13 +89,17 @@ Existing feature/test workflow + ClaudeComputerUseAgent + original prompts
 Build from `frontend`:
 
 ```sh
-npm run build -- --mac dmg --arm64 -c.directories.output=release/native-execution-engine
+npm run build -- --mac dmg --arm64 -c.directories.output=release/spaces-lumio-debug
 ```
 
-Artifacts: `release/native-execution-engine/mac-arm64/Clariti.app` and
-`release/native-execution-engine/Clariti-1.1.0-arm64.dmg`. These are local Apple Silicon
+Latest artifacts: `release/spaces-lumio-debug/mac-arm64/Clariti.app` and
+`release/spaces-lumio-debug/Clariti-1.1.3-arm64.dmg`. Original 1.1.0 artifacts remain
+under `release/native-execution-engine`. These are local Apple Silicon
 builds, not Developer ID signed/notarized. A cold bundled Python launch was observed
-at about 85 seconds; Electron allows 120 seconds for the startup signal. Quit the
+at about 85 seconds; Electron allows 120 seconds for the startup signal. Since
+1.1.3, readiness is recognized on stdout or stderr, including split chunks;
+previously Uvicorn's stderr signal was missed and the UI waited for the timeout.
+Quit the
 previous Clariti instance before opening this version; the production account/storage
 profile is reused. Development continues using its separate profile.
 
@@ -91,8 +111,9 @@ TypeScript, the frontend/native builds, three transport tests and the Electron P
 smoke pass. The real native helper's ownership/cancel/rebind protocol was exercised
 without sending input. Packaged backend startup/API and DMG integrity were checked.
 The packaged harness and engine bytecode were also compared against the final source
-to exclude stale build artifacts. These checks do not replace real Claude-directed suite validation in target apps or
-prove emulator gesture correctness. No unattended live customer workflow was run.
+to exclude stale build artifacts. December 9 added real Claude-directed Lumio
+browsing, reproduction of failed typing, and a passing coupon retest after the
+keyboard correction. This does not prove emulator gesture correctness.
 
 ## System Architecture
 
@@ -1535,7 +1556,7 @@ cd frontend && npm run electron:build
 Implemented distribution behavior (signing remains open):
 
 - **PyInstaller spec file** — `backend/clariti-backend.spec` exists with required hidden imports. It deliberately excludes `backend/data`.
-- **Startup readiness check** — `electron/main.ts` listens for Uvicorn's `"Application startup complete."` on stdout (reliable, no polling race condition)
+- **Startup readiness check** — `electron/main.ts` listens for this child process's Uvicorn `"Application startup complete."` on stdout and stderr, using a bounded rolling buffer for split chunks (no stale-port polling race).
 - **Port conflict handling** — `findFreePort(8000)` finds a free port at startup; `ipcMain.handle('get-backend-url')` returns the actual port
 - **Crash recovery** — backend restarts automatically up to `MAX_RESTARTS = 3` times with exponential backoff
 - **Loading screen** — `loading.html` is shown while backend starts; swapped to `index.html` once ready
@@ -1645,6 +1666,14 @@ validated for Haiku 4.5 execution and post-run learning.
 ---
 
 ## Hosted AI 502 / Memory Incident (Diagnosed — remediation open)
+
+December 9 recurrence: Lumio run `6b198b1b66fb2433da83daf3` ended locally in
+hosted AI 502; Render reports instance `l6cm9` exceeded 512 MB at 17:12:36 UTC.
+Its cloud run/result remained Running. The later diagnostic abort
+`6b19920e7cc277556b2b7166` also remained Running despite local Abort completion,
+so terminal persistence needs both outage recovery and explicit abort handling.
+The passing keyboard-fix run did persist normally. Exact allocation is still
+unprofiled; no cloud plan or paid infrastructure setting was changed.
 
 For Myntra's `Logged Out User Check`, run `6b13d47f98117079a141557b`, Render Events
 confirmed instance `l6cm9` exceeded **512 MB** on December 5, 2026 at 2:41 PM IST.

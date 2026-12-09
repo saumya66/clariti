@@ -89,8 +89,12 @@ export async function initializeComputerUse(isAppRenderer: (id: number) => boole
     hide(); connection = value;
     preview = new BrowserWindow({ width: 480, height: 440, minWidth: 280, minHeight: 220,
       frame: false, alwaysOnTop: true, focusable: false, skipTaskbar: true, show: false,
+      ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
       backgroundColor: '#15161a', webPreferences: { nodeIntegration: false, contextIsolation: true,
         preload: path.join(__dirname, 'computer-use-preview-preload.js') } });
+    if (process.platform === 'darwin') {
+      preview.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+    }
     preview.webContents.on('will-navigate', event => event.preventDefault());
     preview.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     await preview.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(computerUsePreviewHTML));

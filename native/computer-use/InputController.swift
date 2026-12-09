@@ -17,7 +17,7 @@ final class InputController {
     private let source = CGEventSource(stateID: .privateState)
     private var sequence: Int64 = 100
     private var pressedMouse: TargetWindow?
-    private var pressedKeys: [(pid_t, CGKeyCode)] = []
+    private var pressedKeys: [(TargetWindow, CGKeyCode)] = []
     private var activationLeases: [pid_t: (id: UInt32, wasActive: Bool)] = [:]
     init(windows: WindowController) { self.windows = windows; source?.localEventsSuppressionInterval = 0 }
     private func symbol<T>(_ handle: UnsafeMutableRawPointer?, _ name: String, _: T.Type) -> T? {
@@ -53,7 +53,7 @@ final class InputController {
         }
         try await Task.sleep(nanoseconds: 80_000_000)
     }
-    private func post(_ event: CGEvent, target: TargetWindow, point: CGPoint, flags: CGEventFlags = []) throws {
+    private func post(_ event: CGEvent, target: TargetWindow, point: CGPoint, flags: CGEventFlags = [], updateCursor: Bool = true) throws {
         guard let send = symbol(sky, "SLEventPostToPid", Post.self),
               let local = symbol(sky, "CGEventSetWindowLocation", SetPoint.self),
               let field = symbol(core, "CGEventSetIntegerValueField", SetField.self) else {
@@ -68,7 +68,7 @@ final class InputController {
         field(event, 51, Int64(target.id)); local(event, point.x, point.y)
         guard NSEvent(cgEvent: event)?.windowNumber == Int(target.id) else { throw ControlError("event_binding_failed", "Could not bind input to the exact window.") }
         send(target.pid, event)
-        if point.x >= 0, point.y >= 0 { windows.cursor = (target.id, point) }
+        if updateCursor, point.x >= 0, point.y >= 0 { windows.cursor = (target.id, point) }
     }
     private func mouse(_ type: CGEventType, target: TargetWindow, point: CGPoint, button: CGMouseButton = .left, count: Int64 = 1) throws {
         let global = CGPoint(x: target.frame.minX + point.x, y: target.frame.minY + point.y)
@@ -98,8 +98,17 @@ final class InputController {
         }
     }
     private let keyCodes: [String: CGKeyCode] = ["a":0,"s":1,"d":2,"f":3,"h":4,"g":5,"z":6,"x":7,"c":8,"v":9,"b":11,"q":12,"w":13,"e":14,"r":15,"y":16,"t":17,"1":18,"2":19,"3":20,"4":21,"6":22,"5":23,"=":24,"9":25,"7":26,"-":27,"8":28,"0":29,"]":30,"o":31,"u":32,"[":33,"i":34,"p":35,"return":36,"enter":36,"l":37,"j":38,"'":39,"k":40,";":41,"\\":42,",":43,"/":44,"n":45,"m":46,".":47,"tab":48,"space":49,"`":50,"backspace":51,"escape":53,"esc":53,"command":55,"cmd":55,"super":55,"meta":55,"shift":56,"capslock":57,"option":58,"alt":58,"control":59,"ctrl":59,"f17":64,"f18":79,"f19":80,"f20":90,"f5":96,"f6":97,"f7":98,"f3":99,"f8":100,"f9":101,"f11":103,"f13":105,"f16":106,"f14":107,"f10":109,"f12":111,"f15":113,"home":115,"pageup":116,"delete":117,"forwarddelete":117,"f4":118,"end":119,"f2":120,"pagedown":121,"f1":122,"left":123,"right":124,"down":125,"up":126]
-    private func key(_ code: CGKeyCode, pid: pid_t, down: Bool, flags: CGEventFlags = []) {
-        if let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) { event.flags = flags; event.postToPid(pid) }
+    private func postKeyboard(_ event: CGEvent, target: TargetWindow, flags: CGEventFlags = []) throws {
+        // Use the same exact-window route as mouse input. Public postToPid can
+        // accept an event without delivering it to a background Chromium field.
+        let point = windows.cursor.flatMap { $0.windowID == target.id ? $0.point : nil } ?? .zero
+        try post(event, target: target, point: point, flags: flags, updateCursor: false)
+    }
+    private func key(_ code: CGKeyCode, target: TargetWindow, down: Bool, flags: CGEventFlags = []) throws {
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else {
+            throw ControlError("event_failed", "Could not create keyboard input.")
+        }
+        try postKeyboard(event, target: target, flags: flags)
     }
     private func chord(_ keys: [String], target: TargetWindow, hold: Double = 0.04) async throws {
         try windows.assertKeyboardTarget(target)
@@ -116,8 +125,8 @@ final class InputController {
             if ["option","alt"].contains(name) { flags.insert(.maskAlternate) }
             if ["control","ctrl"].contains(name) { flags.insert(.maskControl) }
         }
-        for code in codes { key(code, pid: target.pid, down: true, flags: flags); pressedKeys.append((target.pid, code)) }
-        defer { for code in codes.reversed() { key(code, pid: target.pid, down: false) }; pressedKeys.removeAll() }
+        defer { for (window, code) in pressedKeys.reversed() { try? key(code, target: window, down: false) }; pressedKeys.removeAll() }
+        for code in codes { try key(code, target: target, down: true, flags: flags); pressedKeys.append((target, code)) }
         try await Task.sleep(nanoseconds: UInt64(hold * 1_000_000_000))
     }
     private func typeText(_ text: String, target: TargetWindow) async throws {
@@ -135,14 +144,15 @@ final class InputController {
             guard units.count <= 20 else { throw ControlError("unsupported_grapheme", "This text contains a grapheme too large for a native keyboard event.") }
             for down in [true, false] {
                 if let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) {
-                    event.flags = []; units.withUnsafeBufferPointer { event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress) }; event.postToPid(target.pid)
+                    units.withUnsafeBufferPointer { event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress) }
+                    try postKeyboard(event, target: target)
                 }
             }
             try await Task.sleep(nanoseconds: 8_000_000)
         }
     }
     func release() {
-        for (pid, code) in pressedKeys.reversed() { key(code, pid: pid, down: false) }; pressedKeys.removeAll()
+        for (target, code) in pressedKeys.reversed() { try? key(code, target: target, down: false) }; pressedKeys.removeAll()
         if let target = pressedMouse { try? mouse(.leftMouseUp, target: target, point: windows.cursor?.point ?? .zero); pressedMouse = nil }
         if let post = symbol(sky, "SLPSPostEventRecordTo", PostRecord.self), let lookup = symbol(services, "GetProcessForPID", FindProcess.self) {
             for (pid, lease) in activationLeases where !lease.wasActive && NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
@@ -172,7 +182,9 @@ final class InputController {
         case "set_text_field":
             let point = try target.point(parameters["coordinate"]); let text = parameters["text"] as? String ?? ""
             windows.cursor = (target.id, point)
-            if let field = windows.editableElement(target: target, point: point), AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFString) == .success { break }
+            if let field = windows.editableElement(target: target, point: point),
+               AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFString) == .success,
+               (axValue(field, kAXValueAttribute) as? String) == text { break }
             try await click(target, point); try await chord(["command", "a"], target: target); try await chord(["backspace"], target: target); try await typeText(text, target: target)
         case "key", "hold_key":
             try await prepare(target)

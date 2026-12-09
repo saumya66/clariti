@@ -77,20 +77,23 @@ function startBackend(timeoutMs = 120_000): Promise<void> {
       }
     }, timeoutMs);
 
-    backendProcess.stdout?.on('data', (chunk: Buffer) => {
-      const text = chunk.toString();
-      logStream.write(text);
+    let startupOutput = '';
+    const onOutput = (chunk: Buffer) => {
+      logStream.write(chunk);
+      // Uvicorn normally logs readiness to stderr. Keep a small rolling buffer
+      // so a readiness line split across pipe chunks is recognized too.
+      startupOutput = (startupOutput + chunk.toString()).slice(-4096);
 
       // Uvicorn prints this line when all startup hooks have run and the
       // server is actually accepting connections.
-      if (!resolved && text.includes('Application startup complete')) {
+      if (!resolved && startupOutput.includes('Application startup complete')) {
         resolved = true;
         clearTimeout(timer);
         resolve();
       }
-    });
-
-    backendProcess.stderr?.on('data', (d: Buffer) => logStream.write(d));
+    };
+    backendProcess.stdout?.on('data', onOutput);
+    backendProcess.stderr?.on('data', onOutput);
 
     backendProcess.on('exit', (code: number | null, signal: string | null) => {
       logStream.end();
@@ -185,7 +188,7 @@ app.whenReady().then(async () => {
     // 2. Show loading screen immediately so user sees something
     createWindow();
 
-    // 3. Spawn backend and wait for "Application startup complete." in its stdout
+    // 3. Wait for this backend's readiness line on either output pipe.
     try {
       await startBackend();
       console.log(`[electron] Backend ready on port ${backendPort} — loading app`);

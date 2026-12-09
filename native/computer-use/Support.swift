@@ -182,6 +182,10 @@ final class WindowController {
             guard AXValueGetValue(unsafeBitCast(position, to: AXValue.self), .cgPoint, &origin),
                   AXValueGetValue(unsafeBitCast(size, to: AXValue.self), .cgSize, &extent),
                   CGRect(origin: origin, size: extent).contains(global) else { return nil }
+            // Containers and scrollbars can also expose writable AXValue.
+            // Only text controls are valid destinations for whole-field writes.
+            guard let role = axValue(element, kAXRoleAttribute) as? String,
+                  [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) else { return nil }
             var writable: DarwinBoolean = false
             return AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &writable) == .success && writable.boolValue ? element : nil
         }
