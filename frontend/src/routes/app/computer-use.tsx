@@ -62,7 +62,7 @@ function ComputerUsePage() {
   };
   return <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
     <header className="flex items-center justify-between gap-4 border-b bg-white px-7 py-5">
-      <div><h1 className="flex items-center gap-2 text-lg font-semibold"><Monitor className="size-5" /> Computer Use <span className="rounded-md bg-violet-100 px-2 py-0.5 text-[10px] font-semibold text-violet-700">POC</span></h1>
+      <div><h1 className="flex items-center gap-2 text-lg font-semibold"><Monitor className="size-5" /> Computer Use</h1>
         <p className="mt-1 text-xs text-muted-foreground">Choose an app, describe a task, and keep working while Claude handles it.</p></div>
       <div className="flex items-center gap-2">
         {!signedIn && <Link to="/login" onClick={() => useAuthStore.getState().clearAuth()} className="rounded-lg border border-border px-3 py-2 text-xs">Sign in to Clariti</Link>}
@@ -72,7 +72,7 @@ function ComputerUsePage() {
     </header>
     {(setupError || store.error) && <div role="alert" className="mx-6 mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{setupError || store.error}</div>}
     {(!status || !permitted) && <div className="mx-6 mt-4 rounded-xl border bg-white p-4 text-sm">
-      {!isDesktopComputerUse() ? <p>Open this playground in the Clariti desktop app. The POC requires macOS 14 or newer.</p> :
+      {!isDesktopComputerUse() ? <p>Open Computer Use in the Clariti desktop app. Requires macOS 14 or newer.</p> :
       status && !status.supported ? <p>Background Computer Use currently requires macOS 14 or newer.</p> : <>
         <p className="font-medium">Allow Clariti to see and control the selected app</p>
         <p className="mt-1 text-xs text-muted-foreground">Enable Accessibility and Screen Recording in macOS settings. Screen Recording changes may require reopening Clariti.</p>
@@ -97,7 +97,7 @@ function ComputerUsePage() {
             <button aria-label="Refresh app windows" className="rounded-lg border px-3 disabled:opacity-40" onClick={refresh} disabled={loading || !!session}>{loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}</button>
           </div>
           <p className="mt-2 text-[11px] text-muted-foreground">The selected app and its windows/dialogs. Other apps stay outside this session.</p>
-          <label className="mt-2 flex items-center gap-2 text-[11px] text-muted-foreground"><input type="checkbox" checked={store.record} disabled={!!session} onChange={e => store.setRecord(e.target.checked)} />Record this experiment locally</label>
+          <label className="mt-2 flex items-center gap-2 text-[11px] text-muted-foreground"><input type="checkbox" checked={store.record} disabled={!!session} onChange={e => store.setRecord(e.target.checked)} />Record this session locally</label>
         </div>
         <div ref={messages} className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
           {!session && <div className="py-8 text-center text-sm text-muted-foreground"><p className="font-medium text-foreground">What would you like to try?</p><p className="mx-auto mt-2 max-w-xs text-xs leading-relaxed">For example: “Fill out this form using these values, then check the confirmation.” You can ask for swipes, shortcuts, scrolling, and other test actions.</p></div>}
@@ -125,7 +125,7 @@ function ComputerUsePage() {
         <div className="min-h-0 flex-1 overflow-auto bg-zinc-100 p-3"><WindowPreview frame={session?.frame || selectedFrame} /></div>
         {session?.recording_error && <p className="px-4 py-2 text-xs text-amber-700">{session.recording_error}</p>}
         {session && store.record && <SessionRecordings ownerId={ownerId} sessionId={session.id} running={running} />}
-        <div className="flex items-center justify-between border-y px-4 py-2 text-[11px] text-muted-foreground"><label className="flex items-center gap-2"><input type="checkbox" checked={store.autoFloat} onChange={e => store.setAutoFloat(e.target.checked)} />Float preview when a task starts</label><span>{session ? `${session.turns} / ${session.max_turns} turns` : 'Session-local experiments'}</span></div>
+        <div className="flex items-center justify-between border-y px-4 py-2 text-[11px] text-muted-foreground"><label className="flex items-center gap-2"><input type="checkbox" checked={store.autoFloat} onChange={e => store.setAutoFloat(e.target.checked)} />Float preview when a task starts</label><span>{session ? `${session.turns} / ${session.max_turns} turns` : 'Session activity'}</span></div>
         <details className="max-h-44 overflow-auto" open={!!session?.activity.length}><summary className="cursor-pointer px-4 py-3 text-xs font-medium">Activity {session?.activity.length ? `(${session.activity.length})` : ''}</summary>
           <div className="space-y-2 px-4 pb-4">{session?.activity.map(a => <div key={a.id} className="flex gap-2 text-xs">{a.success ? <Check className="mt-0.5 size-3 text-emerald-600" /> : <span className="text-red-500">!</span>}<span>{a.label}{a.error && <span className="mt-1 block text-red-600">{a.error}</span>}</span></div>)}</div>
         </details>

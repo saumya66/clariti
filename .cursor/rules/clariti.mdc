@@ -5,19 +5,20 @@ alwaysApply: false
 
 # Moonshot — Architecture & Flows Reference
 
-**Last reconciled: December 10, 2026.** Desktop version: **1.1.4**. Local recording,
+**Last reconciled: December 10, 2026.** Desktop version: **1.1.5**. Local recording,
 permission, and execution-layout changes are implemented and verified below. The
 hosted-AI memory failure is diagnosed; infrastructure remediation remains open.
 Detailed evidence: `docs/local-test-recordings.md`,
 `docs/myntra-logged-out-502-investigation.md`,
 `docs/quickmart-swiping-investigation.md`, `docs/saucedemo-pilot-observations.md`,
-`docs/lumio-native-execution-investigation.md`, and `docs/emulator-native-capture-fix.md`.
+`docs/lumio-native-execution-investigation.md`, `docs/emulator-native-capture-fix.md`,
+and `docs/floating-preview.md`.
 
 **Moonshot** is an AI-powered QA automation platform. It lets users create test suites from app screenshots/text context, generate test cases with AI, and execute them autonomously on real running apps using an AI vision agent.
 
 ---
 
-## Native macOS execution — version 1.1.4
+## Native macOS execution — version 1.1.5
 
 POC checkpoint: branch `codex/background-computer-use-poc`, commit `a7bc148` (pushed).
 Production migration: branch `codex/native-execution-engine`, based on that checkpoint.
@@ -73,10 +74,21 @@ Existing feature/test workflow + ClaudeComputerUseAgent + original prompts
   preview records are retained as new runs open.
 - Version 1.1.3 makes the macOS preview a nonactivating panel visible on all
   workspaces/full-screen Spaces. Electron smoke verifies all-workspace visibility
-  and nonfocusability; physical cross-Space click behavior still needs verification.
+  and nonfocusability; the user subsequently verified the preview stays visible
+  while swiping across Desktops. Version 1.1.5 preserves these native panel settings.
   The normal macOS suite window picker now uses the native all-Space shareable
   window list, replacing the legacy on-screen-only HTTP listing. Actual Lumio,
   emulator and other off-Desktop entries were verified in the installed picker.
+- Version 1.1.5 replaces the black POC frame with a transparent, rounded,
+  edge-to-edge image mirror and Clariti white/slate/violet overlay controls.
+  Controls appear on hover and remain visible for paused/input-needed/error
+  states. The header drags the panel; Fit restores readable sizing locally;
+  Pause/Resume, Stop and Hide keep their existing IPC/session contracts.
+  `electron/preview-layout.ts` calculates bounded native geometry for the frame
+  aspect ratio and display work area, preserving manual size on ordinary polls.
+  Orientation and display metrics changes refit the panel. Each panel owns its
+  timer/listener cleanup; late snapshots from replaced panels are discarded.
+  Computer Use's POC badge/copy is removed. Details: `docs/floating-preview.md`.
 - Keys and Unicode text now use the same exact-window private dispatch as mouse
   events, with focused-window checks and window-bound key cleanup. AX whole-field
   writes require a text-control role and matching read-back before reporting
@@ -104,11 +116,15 @@ Existing feature/test workflow + ClaudeComputerUseAgent + original prompts
 Build from `frontend`:
 
 ```sh
-npm run build -- --mac dmg --arm64 -c.directories.output=release/emulator-capture-fix-final
+npm run build -- --mac dmg --arm64 -c.directories.output=release/borderless-preview
 ```
 
-Latest artifacts: `release/emulator-capture-fix-final/mac-arm64/Clariti.app` and
-`release/emulator-capture-fix-final/Clariti-1.1.4-arm64.dmg`. Earlier 1.1.3 builds remain
+Latest artifacts: `release/borderless-preview/mac-arm64/Clariti.app` and
+`release/borderless-preview/Clariti-1.1.5-arm64.dmg`. The installed app is 1.1.5;
+the previous installed bundle is retained as
+`release/borderless-preview/previous-Clariti-1.1.4.app`. This frontend-only update
+reuses the verified backend/native binaries byte for byte from 1.1.4.
+Earlier 1.1.4 artifacts remain under `release/emulator-capture-fix-final`; 1.1.3 builds remain
 under `release/spaces-lumio-debug`; original 1.1.0 artifacts remain
 under `release/native-execution-engine`. These are local Apple Silicon
 builds, not Developer ID signed/notarized. A cold bundled Python launch was observed
@@ -123,8 +139,13 @@ Verification: 55 backend tests pass, including the **actual production suite har
 with fake native/model effects and foreground activation, desktop capture and PyAutoGUI
 set to fail if invoked. Tests cover observation/preview separation, late-action refusal,
 cleanup, preview authentication, same-feature restart ownership and stale aborts.
-TypeScript, the frontend/native builds, three transport tests and the Electron POC UI
-smoke pass. `npm run test:computer-use:native` additionally validates capture geometry,
+TypeScript, the frontend/native builds and the Electron UI smoke pass. The 1.1.5
+preview update passes eight transport/geometry tests and the expanded real Electron
+smoke: portrait/landscape/ultrawide/narrow image coverage, cursor mapping, manual
+sizing/Fit, hover/idle state, pointer-click Pause/Resume/Stop/Hide, nonactivation,
+all-workspace visibility and reopening with an old request in flight. Screenshots
+were visually inspected; these checks use synthetic app frames and a local fixture
+backend without AI inference. `npm run test:computer-use:native` additionally validates capture geometry,
 thumbnail/transparent-frame rejection, valid black content and resizing without
 shipping test binaries. The real native helper's ownership/cancel/rebind protocol was exercised
 without sending input. Packaged backend startup/API and DMG integrity were checked.

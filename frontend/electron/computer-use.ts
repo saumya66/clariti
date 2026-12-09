@@ -1,10 +1,11 @@
-import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, ipcMain, screen, type IpcMainInvokeEvent } from 'electron';
 import http from 'node:http';
 import path from 'node:path';
 import os from 'node:os';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { NativeRPC } from './native-rpc';
 import { computerUsePreviewHTML } from './computer-use-preview';
+import { previewLayout, type PreviewSize } from './preview-layout';
 import type { NativeBridge, PreviewConnection } from '../src/types/computer-use';
 
 const METHODS = new Set(['status', 'request_permissions', 'windows', 'preview_window', 'select', 'observe', 'perform', 'cancel']);
@@ -53,7 +54,7 @@ export async function initializeComputerUse(isAppRenderer: (id: number) => boole
       for await (const chunk of request) { body += chunk; if (body.length > 1_000_000) throw new Error('Native request too large.'); }
       const value = JSON.parse(body);
       if (!METHODS.has(value.method) || !value.params || typeof value.params !== 'object') throw new Error('Invalid native request.');
-      if (!supported) throw new Error('The background Computer Use POC requires macOS 14 or newer.');
+      if (!supported) throw new Error('Background Computer Use requires macOS 14 or newer.');
       response.end(JSON.stringify(await native.call(value.method, value.params)));
     } catch (error) {
       response.end(JSON.stringify({ ok: false, error: { code: 'bridge_error', message: String(error instanceof Error ? error.message : error) } }));
@@ -66,7 +67,13 @@ export async function initializeComputerUse(isAppRenderer: (id: number) => boole
   let preview: BrowserWindow | null = null;
   let previewTimer: ReturnType<typeof setInterval> | null = null;
   let connection: PreviewConnection | null = null;
-  const hide = () => { if (previewTimer) clearInterval(previewTimer); previewTimer = null; preview?.close(); preview = null; connection = null; };
+  let fitPreview: (() => void) | null = null;
+  const hide = () => {
+    if (previewTimer) clearInterval(previewTimer);
+    const previous = preview;
+    previewTimer = null; preview = null; connection = null; fitPreview = null;
+    previous?.close();
+  };
   ipcMain.handle('computer-use-bridge', event => {
     if (!trustedRenderer(event)) throw new Error('Untrusted renderer');
     return bridge;
@@ -75,7 +82,7 @@ export async function initializeComputerUse(isAppRenderer: (id: number) => boole
     if (!trustedRenderer(event) || !['status', 'windows', 'preview_window', 'request_permissions'].includes(method)) throw new Error('Untrusted native request');
     if (!supported) {
       if (method === 'status') return { supported: false, accessibility: false, screen_recording: false, private_input_available: false };
-      throw new Error('The Computer Use POC requires macOS 14 or newer.');
+      throw new Error('Computer Use requires macOS 14 or newer.');
     }
     const response = await native.call(method, params) as { ok: boolean; result?: unknown; error?: { message: string } };
     if (!response.ok) throw new Error(response.error?.message || 'Native command failed.');
@@ -86,33 +93,74 @@ export async function initializeComputerUse(isAppRenderer: (id: number) => boole
     if (!trustedRenderer(event)) throw new Error('Untrusted renderer');
     localURL(value.baseUrl);
     if (!/^[a-f0-9-]{36}$/.test(value.sessionId) || typeof value.controlToken !== 'string' || value.controlToken.length > 200) throw new Error('Invalid preview session.');
-    hide(); connection = value;
-    preview = new BrowserWindow({ width: 480, height: 440, minWidth: 280, minHeight: 220,
+    hide();
+    const activeConnection = { ...value }; connection = activeConnection;
+    const work = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+    const initial = previewLayout({ width: 3, height: 2 }, work, {
+      x: work.x + work.width - 380, y: work.y + work.height - 260, width: 360, height: 240,
+    }).bounds;
+    const panel = new BrowserWindow({ ...initial, minWidth: 1, minHeight: 1,
       frame: false, alwaysOnTop: true, focusable: false, skipTaskbar: true, show: false,
+      title: 'Clariti preview', transparent: true, hasShadow: true, roundedCorners: true,
       ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
-      backgroundColor: '#15161a', webPreferences: { nodeIntegration: false, contextIsolation: true,
+      backgroundColor: '#00000000', webPreferences: { nodeIntegration: false, contextIsolation: true,
         preload: path.join(__dirname, 'computer-use-preview-preload.js') } });
+    preview = panel;
     if (process.platform === 'darwin') {
-      preview.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+      panel.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     }
-    preview.webContents.on('will-navigate', event => event.preventDefault());
-    preview.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    await preview.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(computerUsePreviewHTML));
-    preview.showInactive();
+    let frameSize: PreviewSize | null = null;
+    let lastRatio = 0;
+    const fit = (resetSize = false) => {
+      if (preview !== panel || panel.isDestroyed() || !frameSize) return;
+      const area = screen.getDisplayMatching(panel.getBounds()).workArea;
+      const layout = previewLayout(frameSize, area, lastRatio ? panel.getBounds() : undefined, resetSize);
+      panel.setMinimumSize(1, 1);
+      panel.setMaximumSize(area.width, area.height);
+      panel.setAspectRatio(layout.aspectRatio);
+      panel.setBounds(layout.bounds);
+      panel.setMinimumSize(layout.minimum.width, layout.minimum.height);
+      lastRatio = layout.aspectRatio;
+    };
+    fitPreview = () => fit(true);
+    const displayChanged = () => fit();
+    screen.on('display-metrics-changed', displayChanged);
+    let timer: ReturnType<typeof setInterval> | null = null;
+    panel.once('closed', () => {
+      if (timer) clearInterval(timer);
+      screen.removeListener('display-metrics-changed', displayChanged);
+      if (preview === panel) { previewTimer = null; preview = null; connection = null; fitPreview = null; }
+    });
+    panel.webContents.on('will-navigate', event => event.preventDefault());
+    panel.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    await panel.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(computerUsePreviewHTML));
+    if (preview !== panel || panel.isDestroyed()) return;
+    panel.showInactive();
     let busy = false;
     const poll = async () => {
-      if (busy || !connection || !preview || preview.isDestroyed()) return;
+      if (busy || connection !== activeConnection || preview !== panel || panel.isDestroyed()) return;
       busy = true;
-      try { const state = await sessionRequest(connection); if (preview && !preview.isDestroyed()) preview.webContents.send('computer-use-preview-state', state); }
-      catch (error) { preview?.webContents.send('computer-use-preview-state', { status: 'error', phase: String(error) }); }
+      try {
+        const state = await sessionRequest(activeConnection);
+        if (preview !== panel || panel.isDestroyed()) return;
+        if (state.frame) {
+          frameSize = { width: state.frame.width, height: state.frame.height };
+          const ratio = frameSize.width / frameSize.height;
+          if (!lastRatio || Math.abs(ratio / lastRatio - 1) > 0.002) fit();
+        }
+        panel.webContents.send('computer-use-preview-state', state);
+      } catch (error) {
+        if (preview === panel && !panel.isDestroyed()) panel.webContents.send('computer-use-preview-state', { status: 'error', phase: String(error) });
+      }
       finally { busy = false; }
     };
-    preview.on('closed', () => { if (previewTimer) clearInterval(previewTimer); previewTimer = null; preview = null; connection = null; });
-    previewTimer = setInterval(poll, 500); void poll();
+    timer = setInterval(poll, 500); previewTimer = timer;
+    void poll();
   });
   ipcMain.handle('computer-use-preview-control', async (event, command: string) => {
     if (event.sender.id !== preview?.webContents.id) throw new Error('Untrusted preview');
     if (command === 'hide') { hide(); return; }
+    if (command === 'fit') { fitPreview?.(); return; }
     if (!['pause', 'resume', 'stop'].includes(command) || !connection) throw new Error('Invalid preview command');
     await sessionRequest(connection, command);
   });
