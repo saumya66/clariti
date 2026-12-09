@@ -72,6 +72,10 @@ class NativeExecutionEngine:
             if engine.closed and len(previews) >= 20:
                 del previews[identifier]
         previews[self.id] = self
+        # Fail the run once, before creating cloud results or claiming that
+        # every product assertion failed because no initial image was available.
+        self.frame = await self.native.call("observe", session_id=self.id)
+        self._preview_time = time.monotonic()
 
     async def capture(self, agent):
         if self.cancelled:

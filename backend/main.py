@@ -3975,10 +3975,12 @@ async def execute_tests_stream(context_id: str, request: ExecuteTestsRequest):
 
     async def managed_suite():
         source = execute_test_suite()
+        stream = engine.wrap(source, evidence) if engine else source
         try:
-            async for message in source:
+            async for message in stream:
                 yield message
         finally:
+            await stream.aclose()
             await source.aclose()
             abort_flags.pop(context_id, None)
             pause_flags.pop(context_id, None)
@@ -3989,7 +3991,7 @@ async def execute_tests_stream(context_id: str, request: ExecuteTestsRequest):
                     pending_user_inputs.pop(request_id, None)
 
     return StreamingResponse(
-        evidence.wrap(engine.wrap(managed_suite(), evidence) if engine else managed_suite()),
+        evidence.wrap(managed_suite()),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

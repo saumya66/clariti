@@ -8,6 +8,7 @@ export interface NativeStatus {
 }
 export interface WindowFrame {
   window: AppWindow; image: string; width: number; height: number; cursor?: { x: number; y: number };
+  capture_backend?: 'screen_capture_kit' | 'window_server';
 }
 export type SessionStatus = 'ready' | 'running' | 'paused' | 'needs_input' | 'completed' | 'stopped' | 'error';
 export interface ComputerUseSession {

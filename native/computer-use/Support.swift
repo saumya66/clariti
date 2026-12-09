@@ -51,6 +51,7 @@ struct TargetWindow {
 
 @MainActor
 final class WindowController {
+    private let captureProvider = WindowCapture()
     private(set) var session: String?
     private var pid: pid_t?
     private var rootID: UInt32?
@@ -153,15 +154,12 @@ final class WindowController {
         return try await capture(target)
     }
     private func capture(_ target: TargetWindow, sessionID: String? = nil) async throws -> [String: Any] {
-        let config = SCStreamConfiguration()
-        config.ignoreShadowsSingleWindow = true
-        let scale = min(2, 1280 / max(target.frame.width, target.frame.height))
-        config.width = max(2, Int(target.frame.width * scale)); config.height = max(2, Int(target.frame.height * scale)); config.showsCursor = false
-        let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: target.window), configuration: config)
+        let captured = try await captureProvider.capture(target)
+        let image = captured.image
         if let sessionID { try requireSession(sessionID) }
         let bitmap = NSBitmapImageRep(cgImage: image)
         guard let data = bitmap.representation(using: .png, properties: [:]) else { throw ControlError("capture_failed", "Could not encode the window capture.") }
-        var result: [String: Any] = ["window": target.json, "image": data.base64EncodedString(), "width": image.width, "height": image.height]
+        var result: [String: Any] = ["window": target.json, "image": data.base64EncodedString(), "width": image.width, "height": image.height, "capture_backend": captured.backend]
         if sessionID != nil, let cursor, cursor.windowID == target.id { result["cursor"] = ["x": cursor.point.x, "y": cursor.point.y] }
         return result
     }

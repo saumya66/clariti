@@ -90,6 +90,25 @@ class NativeEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.engine.native.closed)
         self.assertEqual(self.engine.status, "stopped")
 
+    async def test_capture_preflight_fails_before_starting_the_suite(self):
+        original = self.engine.native.call
+        async def unavailable(method, **params):
+            if method == "observe":
+                raise NativeError("capture_unavailable", "Emulator capture unavailable")
+            return await original(method, **params)
+        self.engine.native.call = unavailable
+        started = False
+        async def source():
+            nonlocal started
+            started = True
+            yield 'data: {"event":"suite_start"}\n\n'
+        events = [json.loads(message[6:]) async for message in self.engine.wrap(source(), FakeEvidence())]
+        self.assertFalse(started, "Capture failure must not create a suite of false product failures")
+        self.assertEqual(events, [{"event": "error", "message": "Emulator capture unavailable"}])
+        self.assertTrue(self.engine.closed)
+        self.assertTrue(self.engine.native.closed)
+        self.assertTrue(any(method == "cancel" for method, _ in self.engine.native.calls))
+
     async def test_cancelled_run_must_finish_before_same_context_can_restart(self):
         await self.engine.open()
         await self.engine.cancel()
@@ -148,3 +167,34 @@ class NativeEngineTests(unittest.IsolatedAsyncioTestCase):
         engine = next(engine for engine in previews.values() if any(method == "perform" for method, _ in engine.native.calls))
         self.assertTrue(any(method == "perform" for method, _ in engine.native.calls))
         self.assertTrue(engine.closed)
+
+    async def test_production_preflight_failure_clears_pause_and_abort_state(self):
+        import main
+        class Builder:
+            def get_test_plan(self, context):
+                return {"status": "approved", "test_cases": [{"id": "tc1", "title": "Fixture"}]}
+        class Unavailable(Native):
+            async def call(self, method, **params):
+                if method == "observe":
+                    # Simulate controls requested while preflight was in flight.
+                    main.pause_flags["fixture"] = True
+                    main.abort_flags["fixture"] = True
+                    raise NativeError("capture_unavailable", "No usable emulator image")
+                return await super().call(method, **params)
+        def factory(*args):
+            return NativeExecutionEngine(*args, native_factory=Unavailable)
+        with patch.object(main, "get_context_builder", return_value=Builder()), \
+             patch.object(main, "cloud_is_configured", return_value=False), \
+             patch.object(main, "NativeExecutionEngine", side_effect=factory), \
+             patch.object(main, "ClaudeComputerUseAgent") as agent, \
+             contextlib.redirect_stdout(io.StringIO()):
+            request = main.ExecuteTestsRequest(window_title=WINDOW["title"], native_bridge={"base_url": "http://127.0.0.1:12345", "token": "fixture"})
+            response = await main.execute_tests_stream("fixture", request)
+            messages = [json.loads(chunk[6:]) async for chunk in response.body_iterator]
+        self.assertEqual(messages, [{"event": "error", "message": "No usable emulator image"}])
+        agent.assert_not_called()
+        self.assertNotIn("fixture", main.pause_flags)
+        self.assertNotIn("fixture", main.abort_flags)
+        engine = next(iter(previews.values()))
+        self.assertTrue(engine.closed)
+        self.assertTrue(engine.native.closed)
